@@ -376,7 +376,7 @@ function promptText(ctx) {
 
 const SKILL_NAME = 'key-channel'
 const SKILL_DESCRIPTION =
-  'Key channels: the API keys the human stored locally, addressed as channels. Load this before any request that would use a platform key (GitHub, GitLab, Notion, Linear, OpenAI, DeepSeek, Slack, Stripe, Vercel, Figma, Amap) — it lists each channel number, id, name, what the human says it is for, and its origin, methods and path prefixes, plus how to call the keytoagent tool.'
+  'KeyToAgent channels: the API keys the human stored locally, addressed as channels. Load this before any request that would use a platform key (GitHub, GitLab, Notion, Linear, OpenAI, DeepSeek, Slack, Stripe, Vercel, Figma, Amap) — it lists each channel number, id, name, what the human says it is for, and its origin, methods and path prefixes, plus how to call the keytoagent tool.'
 const SKILL_WHEN_TO_USE =
   'The user asks for something on a platform (create a repo, read issues, search Notion, call a model, …), asks which platforms are configured, or a request needs an API key.'
 
@@ -397,7 +397,7 @@ const skillControl = new WeakMap()
 
 function skillBody(ctx, channels) {
   const lines = [
-    '# Key channels (Key Relay)',
+    '# Key channels (KeyToAgent)',
     '',
     'The human stores third-party API keys on this machine. Those keys never enter the conversation: the `keytoagent` tool makes the Host send the request and inject the credential itself, so you plan with channel ids, never with secrets.',
     '',
