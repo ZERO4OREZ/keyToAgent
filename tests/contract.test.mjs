@@ -398,6 +398,10 @@ async function main() {
       assert.equal(ids.has(preset.id), false, `duplicate preset id ${preset.id}`)
       ids.add(preset.id)
       assert.ok(preset.name, `preset ${preset.id} needs a display name`)
+      if (preset.template === true) {
+        assert.ok(preset.methods.length > 0 && preset.paths.length > 0, `template ${preset.id} needs a method and path policy`)
+        continue
+      }
       assert.match(preset.baseUrl, /^https:\/\//, `preset ${preset.id} must use https`)
       assert.match(preset.keyUrl, /^https:\/\//, `preset ${preset.id} must link to an https page`)
       assert.ok(preset.tagline.zh && preset.tagline.en, `preset ${preset.id} needs both taglines`)

@@ -566,6 +566,28 @@ async function main() {
     assert.equal(JSON.parse(hits.at(-1).body || '{}').model, 'other-model')
   })
 
+  check('the OpenAI-compatible template only asks for address, key, model and headers', async () => {
+    const instance = harness()
+    const state = await R.saveChannel(instance.ctx, {
+      preset: 'openai-compatible',
+      baseUrl: 'https://api.example.com',
+      model: 'demo-model',
+      defaultHeaders: 'X-Tenant: acme',
+    })
+    const channel = state.channels[0]
+    assert.equal(channel.preset, 'openai-compatible')
+    assert.equal(channel.name, 'api.example.com')
+    assert.equal(channel.origin, 'https://api.example.com')
+    assert.deepEqual(channel.methods, ['GET', 'POST'])
+    assert.deepEqual(channel.paths, ['/v1'])
+    assert.equal(channel.model, 'demo-model')
+    assert.deepEqual(channel.defaultHeaders, { 'x-tenant': 'acme' })
+    // a model endpoint should not nag for approval on every chat call
+    assert.equal(channel.askWrites, false)
+    // the tool may not scaffold this template: it needs a human-provided base URL
+    await assert.rejects(() => instance.tool.execute({ action: 'setup', preset: 'openai-compatible' }), (error) => error.code === 'TEMPLATE_CHANNEL')
+  })
+
   check('a default header cannot smuggle the credential or a forbidden name', async () => {
     const instance = harness()
     for (const headers of ['Authorization: Bearer x', 'Cookie: a=b', 'Host: evil', 'X-Test: a\r\nb']) {
@@ -728,6 +750,13 @@ async function main() {
   check('every preset can be stored by a store that demands JSON round trips', async () => {
     for (const preset of R.PRESETS) {
       const instance = harness()
+      if (preset.template === true) {
+        await R.saveChannel(instance.ctx, { preset: preset.id, baseUrl: 'https://api.example.com', model: 'demo' })
+        const templated = await instance.credentials.readRecord('keyrelay/api-example-com-spec')
+        assert.equal(templated.payload.model, 'demo')
+        assert.equal(JSON.stringify(templated.payload), JSON.stringify(JSON.parse(JSON.stringify(templated.payload))))
+        continue
+      }
       await R.saveChannel(instance.ctx, { preset: preset.id })
       const stored = await instance.credentials.readRecord(`keyrelay/${preset.id}-spec`)
       assert.equal(JSON.stringify(stored.payload), JSON.stringify(JSON.parse(JSON.stringify(stored.payload))))
@@ -1011,6 +1040,7 @@ async function main() {
 
   check('a channel whose test probe is outside its own allowlist is impossible for presets', async () => {
     for (const preset of R.PRESETS) {
+      if (preset.template === true) continue
       const spec = R.presetSpec(preset.id)
       const probe = spec.test ?? { path: '/' }
       assert.ok(

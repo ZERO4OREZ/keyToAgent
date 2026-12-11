@@ -200,7 +200,7 @@ const server = http.createServer(async (req, res) => {
     )
     return
   }
-  if (pathname === '/api/keyrelay/op' && req.method === 'POST') {
+  if ((pathname === '/api/keytoagent/op' || pathname === '/api/keyrelay/op') && req.method === 'POST') {
     try {
       const body = await readBody(req)
       const request = new Request(`${origin}${req.url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body })

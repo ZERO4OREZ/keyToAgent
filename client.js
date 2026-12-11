@@ -75,6 +75,12 @@ window.__ModuleLoader__.load({
         customCount: '个自定义平台',
         addAnother: '＋ 再加一条通道',
         addFormTitle: '添加「{name}」通道',
+        templateTitle: '添加一个大模型接口',
+        templateAddr: '服务地址（OpenAI 兼容）',
+        templateAddrPlaceholder: 'https://api.example.com（会自动使用 /v1）',
+        templateModel: '默认模型',
+        templateHeaders: '默认请求头（可选，每行 Name: value）',
+        templateSubmit: '添加并保存钥匙',
         keyLabel: '钥匙',
         modelLabel: '默认模型（OpenAI 兼容接口可填）',
         modelPlaceholder: '例如 gpt-4o-mini、deepseek-chat',
@@ -204,6 +210,12 @@ window.__ModuleLoader__.load({
         customCount: 'custom platform(s)',
         addAnother: '+ Add another channel',
         addFormTitle: 'Add a “{name}” channel',
+        templateTitle: 'Add an OpenAI-compatible model endpoint',
+        templateAddr: 'Base URL (OpenAI-compatible)',
+        templateAddrPlaceholder: 'https://api.example.com (uses /v1 automatically)',
+        templateModel: 'Default model',
+        templateHeaders: 'Default headers (optional, one Name: value per line)',
+        templateSubmit: 'Add and store the key',
         keyLabel: 'Key',
         modelLabel: 'Default model (OpenAI-compatible APIs)',
         modelPlaceholder: 'e.g. gpt-4o-mini, deepseek-chat',
@@ -454,6 +466,10 @@ window.__ModuleLoader__.load({
       const [addingAnother, setAddingAnother] = useState(false)
       const [addKey, setAddKey] = useState('')
       const [addNote, setAddNote] = useState('')
+      const [addAddr, setAddAddr] = useState('')
+      const [addModel, setAddModel] = useState('')
+      const [addHeaders, setAddHeaders] = useState('')
+      const isTemplate = preset.template === true
       const [newName, setNewName] = useState('')
       const [newPurpose, setNewPurpose] = useState('')
       const [newNote, setNewNote] = useState('')
@@ -723,12 +739,21 @@ window.__ModuleLoader__.load({
             )
           : null,
 
-        // one form for every "add a channel" flow: the key and the note together
+        // one form for every "add a channel" flow
         addingAnother
           ? h(
               'div',
               { className: 'kr-mini' },
-              h('div', { className: 'kr-mini-title' }, fill(T.addFormTitle, { name: preset.name })),
+              h('div', { className: 'kr-mini-title' }, isTemplate ? T.templateTitle : fill(T.addFormTitle, { name: preset.name })),
+              isTemplate
+                ? h('input', {
+                    className: 'kr-input mono',
+                    value: addAddr,
+                    placeholder: T.templateAddrPlaceholder,
+                    spellCheck: false,
+                    onChange: (e) => setAddAddr(e.target.value),
+                  })
+                : null,
               h('input', {
                 className: 'kr-input mono',
                 type: 'password',
@@ -738,7 +763,24 @@ window.__ModuleLoader__.load({
                 spellCheck: false,
                 onChange: (e) => setAddKey(e.target.value),
               }),
-              h('input', { className: 'kr-input', value: addNote, placeholder: T.noteShort, onChange: (e) => setAddNote(e.target.value) }),
+              isTemplate
+                ? h('input', {
+                    className: 'kr-input mono',
+                    value: addModel,
+                    placeholder: T.modelPlaceholder,
+                    spellCheck: false,
+                    onChange: (e) => setAddModel(e.target.value),
+                  })
+                : h('input', { className: 'kr-input', value: addNote, placeholder: T.noteShort, onChange: (e) => setAddNote(e.target.value) }),
+              isTemplate
+                ? h('textarea', {
+                    className: 'kr-input mono',
+                    rows: 2,
+                    value: addHeaders,
+                    placeholder: T.headersPlaceholder,
+                    onChange: (e) => setAddHeaders(e.target.value),
+                  })
+                : null,
               h(
                 'div',
                 { className: 'kr-actions' },
@@ -747,19 +789,28 @@ window.__ModuleLoader__.load({
                   {
                     className: 'kr-btn primary',
                     type: 'button',
-                    disabled: busy || addKey.trim() === '',
+                    disabled: busy || addKey.trim() === '' || (isTemplate && addAddr.trim() === ''),
                     onClick: async () => {
-                      const ok = await onAdd(preset.id, addKey.trim(), addNote.trim())
+                      const ok = isTemplate
+                        ? await onAdd(preset.id, addKey.trim(), '', {
+                            baseUrl: addAddr.trim(),
+                            model: addModel.trim(),
+                            defaultHeaders: addHeaders,
+                          })
+                        : await onAdd(preset.id, addKey.trim(), addNote.trim())
                       if (ok) {
                         setAddingAnother(false)
                         setAddKey('')
                         setAddNote('')
+                        setAddAddr('')
+                        setAddModel('')
+                        setAddHeaders('')
                       }
                     },
                   },
-                  T.addSubmit,
+                  isTemplate ? T.templateSubmit : T.addSubmit,
                 ),
-                h('button', { className: 'kr-btn ghost', type: 'button', onClick: () => { setAddingAnother(false); setAddKey(''); setAddNote('') } }, T.cancel),
+                h('button', { className: 'kr-btn ghost', type: 'button', onClick: () => { setAddingAnother(false); setAddKey(''); setAddNote(''); setAddAddr(''); setAddModel(''); setAddHeaders('') } }, T.cancel),
               ),
             )
           : null,
@@ -1158,11 +1209,11 @@ window.__ModuleLoader__.load({
       }, [])
 
       const onAdd = useCallback(
-        async (preset, key, note) => {
+        async (preset, key, note, extra = {}) => {
           const before = new Set(channelsRef.current.map((entry) => entry.id))
           // Create the channel first (the human still owns the policy), then
           // store the key through the same route the page uses for replacing it.
-          const next = await run({ op: 'saveChannel', channel: { preset, note } }, 'card', preset)
+          const next = await run({ op: 'saveChannel', channel: { preset, note, ...extra } }, 'card', preset)
           if (next === null) return false
           const added = next.channels.find((entry) => !before.has(entry.id))
           if (added === undefined) return false

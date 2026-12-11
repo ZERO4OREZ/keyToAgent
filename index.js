@@ -101,6 +101,25 @@ const TOKEN_PATTERNS = [
 
 const PRESETS = [
   {
+    id: 'openai-compatible',
+    template: true,
+    name: '大模型接口（OpenAI 兼容）',
+    tagline: { zh: '填地址、钥匙、模型就能用', en: 'Base URL, key and model — that is it' },
+    ability: 'call an OpenAI-compatible chat completion endpoint',
+    keyHow: {
+      zh: '在服务商后台创建 API key；服务需要提供 OpenAI 兼容的 /v1/chat/completions。',
+      en: 'Create an API key in the provider dashboard; the service must expose an OpenAI-compatible /v1/chat/completions.',
+    },
+    keyHint: 'sk-…',
+    keyUrl: '',
+    methods: ['GET', 'POST'],
+    paths: ['/v1'],
+    auth: { mode: 'bearer' },
+    note: '每次调用通常会计费；插件不设预算，请在服务商侧限额。',
+    asksWrites: false,
+    example: { zh: '用这个模型把这段话改得更正式', en: 'Use this model to make that paragraph more formal' },
+  },
+  {
     id: 'github',
     name: 'GitHub',
     tagline: { zh: '看仓库和 Issue；建仓库要看 token 权限', en: 'Read repos and issues; creating one depends on your token' },
@@ -293,6 +312,9 @@ function presetSpec(id) {
   if (preset === undefined) {
     throw new RelayError('NO_PRESET', `"${String(id)}" is not a ready-made platform; available: ${PRESETS.map((entry) => entry.id).join(', ')}`)
   }
+  if (preset.template === true) {
+    throw new RelayError('TEMPLATE_CHANNEL', 'this platform needs a base URL from the page; it cannot be set up by a tool call')
+  }
   const url = new URL(preset.baseUrl)
   return normalizeStoredSpec(preset.id, {
     label: preset.name,
@@ -472,7 +494,9 @@ function registerPromptSection(ctx) {
 
 /** What the page shows for one platform card. */
 function presetView(preset) {
+  const template = preset.template === true
   return {
+    template,
     id: preset.id,
     name: preset.name,
     tagline: preset.tagline,
@@ -482,7 +506,7 @@ function presetView(preset) {
     keyHow: preset.keyHow,
     note: preset.note ?? '',
     example: preset.example,
-    pathHint: preset.paths.includes('/') ? 'whole site' : preset.paths.join(', '),
+    pathHint: template ? '' : preset.paths.includes('/') ? 'whole site' : preset.paths.join(', '),
     writes: preset.methods.filter((method) => method !== 'GET' && method !== 'HEAD').length > 0,
   }
 }
@@ -848,6 +872,35 @@ function normalizeDefaultHeaders(raw, authHeader) {
 function validateChannel(input, credentials) {
   if (input === null || typeof input !== 'object') throw new RelayError('BAD_INPUT', 'expected a channel object')
   if (typeof input.preset === 'string' && input.preset !== '') {
+    const preset = PRESET_BY_ID.get(input.preset)
+    if (preset?.template === true) {
+      const { baseUrl, origin } = normalizeBaseUrl(input.baseUrl)
+      const name = sanitizeText(input.label, 24)
+      const host = new URL(baseUrl).hostname
+      const id = input.id !== undefined && input.id !== '' ? assertChannelId(input.id) : slugify(name || host, 'llm')
+      const auth = authFields(preset.auth)
+      const note = sanitizeText(input.note, 200)
+      return normalizeStoredSpec(id, {
+        label: name !== '' ? name : host,
+        purpose: sanitizeText(input.purpose, 40),
+        note: note !== '' ? note : (preset.note ?? ''),
+        model: sanitizeText(input.model, 80),
+        defaultHeaders: normalizeDefaultHeaders(input.defaultHeaders, auth.authHeader),
+        preset: preset.id,
+        tagline: preset.tagline,
+        ability: preset.ability,
+        keyUrl: preset.keyUrl,
+        keyHint: preset.keyHint,
+        keyHow: preset.keyHow,
+        example: preset.example,
+        baseUrl,
+        origin,
+        methods: preset.methods,
+        paths: preset.paths,
+        askWrites: preset.asksWrites !== true ? false : false,
+        ...auth,
+      })
+    }
     const spec = presetSpec(input.preset)
     const name = sanitizeText(input.label, 24)
     if (name !== '') spec.label = name
@@ -1514,13 +1567,14 @@ async function saveChannel(ctx, input) {
   if (typeof input.preset === 'string') {
     const presetName = PRESET_BY_ID.get(spec.preset)?.name ?? spec.label
     const named = sanitizeText(input.label, 24) !== '' || sanitizeText(input.purpose, 40) !== ''
+    const templated = PRESET_BY_ID.get(spec.preset)?.template === true
     // A second (or later) channel of the same platform always gets its own id,
     // even when the human does not bother to name it.
     const siblings = await countPresetChannels(credentials, spec.preset)
-    if (named || siblings > 0) {
+    if (named || siblings > 0 || templated) {
       spec.id = await allocateChannelId(credentials, spec.id)
       spec.slot = await allocateSlot(credentials)
-      if (sanitizeText(input.label, 24) === '') spec.label = `${presetName} #${spec.slot}`
+      if (sanitizeText(input.label, 24) === '' && !templated) spec.label = `${presetName} #${spec.slot}`
     }
   }
   if (spec.slot === 0) spec.slot = await allocateSlot(credentials)
@@ -1546,7 +1600,8 @@ async function renameChannel(ctx, input) {
   if (input.purpose !== undefined) spec.purpose = sanitizeText(input.purpose, 40)
   if (input.note !== undefined) spec.note = sanitizeText(input.note, 200)
   if (input.model !== undefined) spec.model = sanitizeText(input.model, 80)
-  if (input.defaultHeaders !== undefined && spec.preset === '') spec.defaultHeaders = normalizeDefaultHeaders(input.defaultHeaders, spec.authHeader)
+  const editableHeaders = spec.preset === '' || PRESET_BY_ID.get(spec.preset)?.template === true
+  if (input.defaultHeaders !== undefined && editableHeaders) spec.defaultHeaders = normalizeDefaultHeaders(input.defaultHeaders, spec.authHeader)
   await writeSpec(credentials, spec)
   invalidateSkill(ctx)
   return stateOf(ctx)
@@ -1797,6 +1852,10 @@ function defineTool(ctx) {
           }
           // Create-only: a tool call may never replace or widen a policy the
           // human already set up.
+          const presetDef = PRESET_BY_ID.get(input.preset)
+          if (presetDef?.template === true) {
+            throw new RelayError('TEMPLATE_CHANNEL', 'this platform needs a base URL, so the human must create it in the KeyToAgent page')
+          }
           assertChannelId(input.preset)
           const existing = await readSpec(credentials, input.preset)
           const state = existing === undefined ? await saveChannel(ctx, { preset: input.preset }) : await stateOf(ctx)
