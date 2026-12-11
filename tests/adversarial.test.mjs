@@ -626,6 +626,49 @@ async function main() {
     assert.equal(body.includes(SECRET), false)
   })
 
+  check('a registered skill candidate names the same provider as the registry entry', async () => {
+    const credentials = new FakeCredentials()
+    let create = null
+    const ctx = {
+      get(name) {
+        if (name === 'credentials') return credentials
+        if (name === 'skills') return { registerProvider(factory) { create = factory; return () => {} } }
+        return undefined
+      },
+      effect(fn) { fn(); return () => {} },
+      tools: { register() { return () => {} } },
+    }
+    R.registerSkill(ctx)
+    const provider = create({ signal: new AbortController().signal, invalidate() {} })
+    const candidates = await provider.list()
+    for (const candidate of candidates) {
+      // The skills service rejects a candidate whose provider field does not
+      // match the registered provider name, and that rejection used to take the
+      // whole prompt assembly down.
+      assert.equal(candidate.provider, provider.name, `candidate ${candidate.name} must name provider ${provider.name}`)
+    }
+  })
+
+  check('the agent tool is named keytoagent and both page routes are mounted', async () => {
+    const registered = []
+    const routes = []
+    const ctx = {
+      get(name) {
+        if (name === 'credentials') return new FakeCredentials()
+        if (name === 'connection') {
+          return { fetch: { register(route) { routes.push(route.path); return () => {} } } }
+        }
+        return undefined
+      },
+      effect(fn) { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
+      tools: { register(definition) { registered.push(definition); return () => {} } },
+    }
+    R.defineTool(ctx)
+    assert.equal(registered[0].name, 'keytoagent')
+    R.registerRoute(ctx)
+    assert.deepEqual(routes.sort(), ['/api/keyrelay/op', '/api/keytoagent/op'], 'the new path and the cached-bundle alias are both mounted')
+  })
+
   check('the plugin registers a dynamic skill provider that follows changes', async () => {
     const credentials = new FakeCredentials()
     const control = { invalidated: 0, signal: new AbortController().signal, invalidate() { this.invalidated += 1 } }

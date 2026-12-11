@@ -338,7 +338,7 @@ function promptText(ctx) {
   const lines = [
     'Key Relay (platform keys): the human may have stored third-party API keys on this machine.',
     '- Those keys never enter this conversation. The `keyrelay` tool makes the Host send the request and inject the credential itself; every result is redacted. Never ask the human for an API key and never paste one into the conversation.',
-    '- Ready-made platforms: github, gitlab, notion, linear, openai, deepseek, slack, stripe, vercel, figma, amap. If a task needs a platform that has no channel yet, call `keyrelay` with action "setup" and that id; the human then pastes the key once in the Platform keys page (平台钥匙).',
+    '- Ready-made platforms: github, gitlab, notion, linear, openai, deepseek, slack, stripe, vercel, figma, amap. If a task needs a platform that has no channel yet, call `keytoagent` with action "setup" and that id; the human then pastes the key once in the Platform keys page (平台钥匙).',
     ...channelSummaryLines(summaryCache.get(ctx) ?? []),
     '- One platform can hold several channels (their keys differ, the origin does not). Match the human\'s words to the number, quoted name or id; if two channels fit and the human did not name one, ask which channel — never guess, and never ask for a key.',
     '- With a channel configured, call action "channels" first to read its exact origin, methods and path prefixes before choosing a request.',
@@ -348,7 +348,7 @@ function promptText(ctx) {
 
 const SKILL_NAME = 'key-channel'
 const SKILL_DESCRIPTION =
-  'Key channels: the API keys the human stored locally, addressed as channels. Load this before any request that would use a platform key (GitHub, GitLab, Notion, Linear, OpenAI, DeepSeek, Slack, Stripe, Vercel, Figma, Amap) — it lists each channel number, id, name, what the human says it is for, and its origin, methods and path prefixes, plus how to call the keyrelay tool.'
+  'Key channels: the API keys the human stored locally, addressed as channels. Load this before any request that would use a platform key (GitHub, GitLab, Notion, Linear, OpenAI, DeepSeek, Slack, Stripe, Vercel, Figma, Amap) — it lists each channel number, id, name, what the human says it is for, and its origin, methods and path prefixes, plus how to call the keytoagent tool.'
 const SKILL_WHEN_TO_USE =
   'The user asks for something on a platform (create a repo, read issues, search Notion, call a model, …), asks which platforms are configured, or a request needs an API key.'
 
@@ -371,7 +371,7 @@ function skillBody(ctx, channels) {
   const lines = [
     '# Key channels (Key Relay)',
     '',
-    'The human stores third-party API keys on this machine. Those keys never enter the conversation: the `keyrelay` tool makes the Host send the request and inject the credential itself, so you plan with channel ids, never with secrets.',
+    'The human stores third-party API keys on this machine. Those keys never enter the conversation: the `keytoagent` tool makes the Host send the request and inject the credential itself, so you plan with channel ids, never with secrets.',
     '',
     '## Configured channels',
   ]
@@ -396,7 +396,7 @@ function skillBody(ctx, channels) {
   lines.push(
     '',
     '## How to call',
-    '1. Use `keyrelay` with `action: "channels"` when you need the live list again (it reports key readiness too).',
+    '1. Use `keytoagent` with `action: "channels"` when you need the live list again (it reports key readiness too).',
     '2. `action: "call"` with `channel`, `method`, `path` (must stay inside the listed paths) and an optional JSON `body`. `channel` accepts the number above (a human saying "2 号" or "#2"), the id, or the exact quoted name.',
     '3. A channel with no key yet is not usable: ask the human to open the KeyToAgent page and paste it there.',
     '4. A platform with no channel can be scaffolded with `action: "setup"` and its preset id; the human then pastes the key in the page.',
@@ -945,7 +945,7 @@ async function requestApproval(ctx, spec, method, path, exec) {
   }
   const outcome = await approval.request({
     agent: exec.agent,
-    toolName: 'keyrelay',
+    toolName: 'keytoagent',
     callId: exec.callId,
     reason: `Key Relay wants to send ${method} to channel "${spec.id}" at ${path}`,
     signal: exec.signal,
@@ -1494,7 +1494,7 @@ const toolOutput = {
 
 function defineTool(ctx) {
   const definition = {
-    name: 'keyrelay',
+    name: 'keytoagent',
     description:
       'Use a platform API key the human stored locally, without ever seeing that key. ' +
       'The human picks a platform in the Platform keys page and pastes the key once; this tool then reaches only the base URL, methods and path prefixes that platform allows. ' +
@@ -1589,7 +1589,7 @@ function defineTool(ctx) {
       }
     },
   }
-  ctx.effect(() => ctx.tools.register(definition), 'keyrelay: relay tool')
+  ctx.effect(() => ctx.tools.register(definition), 'keytoagent: relay tool')
 }
 
 /* ------------------------------------------------------------------------- *
@@ -1605,23 +1605,37 @@ function registerRoute(ctx) {
     ctx.effect(
       () =>
         connection.fetch.register({
+          path: '/api/keytoagent/op',
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: (request) => handleOp(ctx, request),
+        }),
+      'keytoagent: op route (connection)',
+    )
+    ctx.effect(
+      () =>
+        connection.fetch.register({
           path: '/api/keyrelay/op',
           methods: ['POST'],
           requestBody: 'buffered',
           fetch: (request) => handleOp(ctx, request),
         }),
-      'keyrelay: op route (connection)',
+      'keytoagent: legacy op route',
     )
-    report({ via: 'connection', path: '/api/keyrelay/op' })
+    report({ via: 'connection', path: '/api/keytoagent/op' })
     return true
   }
   const webServer = typeof ctx?.get === 'function' ? ctx.get('webServer') : undefined
   if (typeof webServer?.register === 'function') {
     ctx.effect(
-      () => webServer.register({ kind: 'exact', path: '/api/keyrelay/op', resource: (request) => handleOp(ctx, request) }),
-      'keyrelay: op route (webServer)',
+      () => webServer.register({ kind: 'exact', path: '/api/keytoagent/op', resource: (request) => handleOp(ctx, request) }),
+      'keytoagent: op route (webServer)',
     )
-    report({ via: 'webServer', path: '/api/keyrelay/op' })
+    ctx.effect(
+      () => webServer.register({ kind: 'exact', path: '/api/keyrelay/op', resource: (request) => handleOp(ctx, request) }),
+      'keytoagent: legacy op route',
+    )
+    report({ via: 'webServer', path: '/api/keytoagent/op' })
     return true
   }
   return false
@@ -1639,6 +1653,7 @@ export function apply(ctx) {
 /** Internal helpers a contract test drives without a live Harness. */
 export const __testing = {
   registerSkill,
+  registerRoute,
   normalizeDefaultHeaders,
   ensureSlots,
   allocateSlot,

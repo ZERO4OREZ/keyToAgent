@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useRef, useCallback } = React
 
     const PLUGIN_ID = 'keyrelay'
-    const OP_PATH = 'api/keyrelay/op'
+    const OP_PATH = 'api/keytoagent/op'
     const CSS_ID = 'keyrelay'
 
     const TEXT = {
