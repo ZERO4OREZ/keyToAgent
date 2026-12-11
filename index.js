@@ -20,6 +20,12 @@
  *     platform without needing any secret, so the human only has to paste a
  *     key once in the page.
  */
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 export const name = 'keyrelay'
 export const inject = ['tools']
 
@@ -506,6 +512,133 @@ function credentialsOf(ctx) {
   return credentials
 }
 
+/* ------------------------------------------------------------------------- *
+ * Secrets at rest
+ *
+ * A channel key never reaches the credential file in clear text: it is sealed
+ * with AES-256-GCM first. The wrapping key lives in the macOS Keychain when
+ * that works, otherwise in a 0600 file beside the harness home. Both are
+ * documented honestly: a same-UID process can still reach the wrapping key,
+ * so this protects the file, not the OS user boundary.
+ * ------------------------------------------------------------------------- */
+
+const SECRET_PREFIX = 'k1:'
+const MASTER_SERVICE = 'keytoagent-master'
+const SECURITY = '/usr/bin/security'
+
+function harnessHome() {
+  const home = process.env.DSH_HOME
+  if (typeof home === 'string' && home.trim() !== '') return home
+  return path.join(os.homedir(), '.dsh')
+}
+
+const masterKeyPath = () => path.join(harnessHome(), '.keytoagent-master')
+
+function readMasterFile() {
+  try {
+    if (!existsSync(masterKeyPath())) return undefined
+    const text = readFileSync(masterKeyPath(), 'utf8').trim()
+    if (text === '') return undefined
+    try {
+      chmodSync(masterKeyPath(), 0o600)
+    } catch {
+      // best effort
+    }
+    const key = Buffer.from(text, 'base64')
+    return key.length === 32 ? key : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readKeychainKey() {
+  if (process.platform !== 'darwin') return undefined
+  try {
+    const out = execFileSync(SECURITY, ['find-generic-password', '-s', MASTER_SERVICE, '-a', os.userInfo().username, '-w'], {
+      timeout: 2500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim()
+    const key = Buffer.from(out, 'base64')
+    return key.length === 32 ? key : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeKeychainKey(key) {
+  if (process.platform !== 'darwin') return false
+  try {
+    execFileSync(SECURITY, ['add-generic-password', '-U', '-a', os.userInfo().username, '-s', MASTER_SERVICE, '-w', key.toString('base64')], {
+      timeout: 2500,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+let cachedKeys
+
+function masterKeys() {
+  if (cachedKeys !== undefined) return cachedKeys
+  const keys = []
+  const add = (key) => {
+    if (key === undefined) return
+    if (!keys.some((known) => known.equals(key))) keys.push(key)
+  }
+  if (typeof process.env.KEYTOAGENT_MASTER_KEY === 'string' && process.env.KEYTOAGENT_MASTER_KEY.trim() !== '') {
+    add(Buffer.from(process.env.KEYTOAGENT_MASTER_KEY.trim(), 'base64'))
+  }
+  add(readKeychainKey())
+  add(readMasterFile())
+  if (keys.length === 0) {
+    const fresh = randomBytes(32)
+    if (!writeKeychainKey(fresh)) {
+      try {
+        mkdirSync(harnessHome(), { recursive: true })
+        writeFileSync(masterKeyPath(), `${fresh.toString('base64')}\n`, { mode: 0o600 })
+        chmodSync(masterKeyPath(), 0o600)
+      } catch {
+        // without a wrapping key no secret can be stored
+      }
+    }
+    add(fresh)
+  }
+  cachedKeys = keys
+  return keys
+}
+
+function sealSecret(plain) {
+  const [key] = masterKeys()
+  if (key === undefined) throw new RelayError('NO_STORE', 'no wrapping key is available to protect this secret')
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  const body = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
+  return SECRET_PREFIX + Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64')
+}
+
+function openSecret(value) {
+  if (typeof value !== 'string' || !value.startsWith(SECRET_PREFIX)) return undefined
+  const raw = Buffer.from(value.slice(SECRET_PREFIX.length), 'base64')
+  if (raw.length < 29) throw new RelayError('BAD_KEY', 'the stored key is damaged')
+  const iv = raw.subarray(0, 12)
+  const tag = raw.subarray(12, 28)
+  const body = raw.subarray(28)
+  for (const key of masterKeys()) {
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', key, iv)
+      decipher.setAuthTag(tag)
+      return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8')
+    } catch {
+      // keep trying the other wrapping key (keychain vs fallback file)
+    }
+  }
+  throw new RelayError('NO_KEY', 'the stored key cannot be decrypted; its wrapping key changed')
+}
+
 const secretKey = (id) => `${OWNER}/${id}-cred`
 const specKey = (id) => `${OWNER}/${id}-spec`
 
@@ -546,7 +679,15 @@ async function readSecret(credentials, id) {
   const record = await credentials.readRecord(secretKey(id))
   if (record === undefined || record.kind !== 'api-key') return undefined
   const value = record.key
-  return typeof value === 'string' && value.length > 0 ? value : undefined
+  if (typeof value !== 'string' || value.length === 0) return undefined
+  if (value.startsWith(SECRET_PREFIX)) return openSecret(value)
+  // A pre-encryption record: use it once, then reseal it in place.
+  try {
+    await credentials.modifyRecord(secretKey(id), async () => ({ kind: 'api-key', key: sealSecret(value) }))
+  } catch {
+    // a failed reseal keeps the legacy value usable for this call
+  }
+  return value
 }
 
 async function hasSecret(credentials, id) {
@@ -1340,7 +1481,7 @@ async function saveKey(ctx, input) {
   if (spec === undefined) throw new RelayError('NO_CHANNEL', 'this channel is not set up yet')
   if (value.length < 8) throw new RelayError('BAD_KEY', 'this key looks too short to be an API key')
   try {
-    await credentials.modifyRecord(secretKey(id), async () => ({ kind: 'api-key', key: value }))
+    await credentials.modifyRecord(secretKey(id), async () => ({ kind: 'api-key', key: sealSecret(value) }))
     invalidateSkill(ctx)
   } catch (error) {
     throw new RelayError('STORE_REJECTED', `the credential store refused this key: ${String(error?.message || error)}`)
@@ -1653,6 +1794,9 @@ export function apply(ctx) {
 /** Internal helpers a contract test drives without a live Harness. */
 export const __testing = {
   registerSkill,
+  sealSecret,
+  openSecret,
+  masterKeys,
   registerRoute,
   normalizeDefaultHeaders,
   ensureSlots,

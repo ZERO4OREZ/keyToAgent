@@ -13,6 +13,9 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { __testing as R } from '../index.js'
 
+// A fixed wrapping key keeps tests away from the machine keychain and ~/.dsh.
+process.env.KEYTOAGENT_MASTER_KEY = Buffer.from('a'.repeat(32), 'utf8').toString('base64')
+
 const SECRET = 'kr-test-secret-abc123456789'
 
 /** Mirror the real provider's durable rule: a record must be JSON-representable. */

@@ -12,6 +12,9 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { __testing as R } from '../index.js'
 
+// A fixed wrapping key keeps tests away from the machine keychain and ~/.dsh.
+process.env.KEYTOAGENT_MASTER_KEY = Buffer.from('a'.repeat(32), 'utf8').toString('base64')
+
 const SECRET = 'sentinel-secret-abc-1234567890'
 
 /** Mirror the real provider's durable rule: a record must be JSON-representable. */
@@ -467,7 +470,10 @@ async function main() {
     assert.equal(after.payload.origin, before.payload.origin)
     assert.deepEqual(after.payload.methods, before.payload.methods)
     assert.deepEqual(after.payload.paths, before.payload.paths)
-    assert.equal((await instance.credentials.readRecord('keyrelay/github-cred')).key, SECRET)
+    const sealed = (await instance.credentials.readRecord('keyrelay/github-cred')).key
+    assert.equal(sealed.startsWith('k1:'), true, 'a stored key must be sealed, never clear text')
+    assert.equal(sealed.includes(SECRET), false)
+    assert.equal(R.openSecret(sealed), SECRET)
   })
 
   check('a name is capped and stripped of control characters', async () => {
@@ -817,7 +823,26 @@ async function main() {
       () => R.saveChannel(instance.ctx, { label: '内部监控系统', baseUrl: 'https://other.example', methods: ['GET'], paths: ['/ok'] }),
       (error) => error.code === 'CHANNEL_EXISTS',
     )
-    assert.equal((await instance.credentials.readRecord('keyrelay/custom-cred')).key, SECRET)
+    assert.equal(R.openSecret((await instance.credentials.readRecord('keyrelay/custom-cred')).key), SECRET)
+  })
+
+  check('a legacy clear-text key is resealed on first use', async () => {
+    const instance = harness()
+    await R.saveChannel(instance.ctx, { label: 'Legacy', baseUrl: base, methods: ['GET'], paths: ['/ok'], id: 'legacy' })
+    await instance.credentials.modifyRecord('keyrelay/legacy-cred', async () => ({ kind: 'api-key', key: SECRET }))
+    const result = await instance.tool.execute({ action: 'call', channel: 'legacy', path: '/ok' })
+    assert.equal(result.status, 200)
+    const after = (await instance.credentials.readRecord('keyrelay/legacy-cred')).key
+    assert.equal(after.startsWith('k1:'), true)
+    assert.equal(after.includes(SECRET), false)
+    assert.equal(R.openSecret(after), SECRET)
+  })
+
+  check('a sealed value never shows the plain key', async () => {
+    const sealed = R.sealSecret('not-a-key')
+    assert.equal(sealed.startsWith('k1:'), true)
+    assert.equal(sealed.includes('not-a-key'), false)
+    assert.equal(R.openSecret(sealed), 'not-a-key')
   })
 
   check('a key too short to be a key is refused', async () => {
@@ -936,7 +961,10 @@ async function main() {
     await R.saveKey(instance.ctx, { channel: 'github', key: SECRET })
     await instance.tool.execute({ action: 'setup', preset: 'github' })
     assert.equal((await instance.tool.execute({ action: 'channels' })).channels[0].keySet, true)
-    assert.equal((await instance.credentials.readRecord('keyrelay/github-cred')).key, SECRET)
+    const sealed = (await instance.credentials.readRecord('keyrelay/github-cred')).key
+    assert.equal(sealed.startsWith('k1:'), true, 'a stored key must be sealed, never clear text')
+    assert.equal(sealed.includes(SECRET), false)
+    assert.equal(R.openSecret(sealed), SECRET)
   })
 
   check('a call never adds or widens a channel policy', async () => {
