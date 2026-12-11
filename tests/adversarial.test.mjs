@@ -655,6 +655,14 @@ async function main() {
     }
   })
 
+  check('git-push only accepts an https remote of the channel\'s own host', async () => {
+    const spec = R.presetSpec('github')
+    assert.equal(R.pushRemoteAllowed(spec, 'https://github.com/ZERO4OREZ/keyToAgent.git').hostname, 'github.com')
+    for (const remote of ['http://github.com/o/r.git', 'https://evil.example/o/r.git', 'https://user:pass@github.com/o/r.git', 'ssh://github.com/o/r.git', 'not-a-url']) {
+      assert.throws(() => R.pushRemoteAllowed(spec, remote), (error) => error.code === 'BAD_REMOTE', remote)
+    }
+  })
+
   check('the agent tool is named keytoagent and both page routes are mounted', async () => {
     const registered = []
     const routes = []
@@ -671,6 +679,7 @@ async function main() {
     }
     R.defineTool(ctx)
     assert.equal(registered[0].name, 'keytoagent')
+    assert.ok(registered[0].parameters.properties.action.enum.includes('git-push'), 'the push action is exposed')
     R.registerRoute(ctx)
     assert.deepEqual(routes.sort(), ['/api/keyrelay/op', '/api/keytoagent/op'], 'the new path and the cached-bundle alias are both mounted')
   })

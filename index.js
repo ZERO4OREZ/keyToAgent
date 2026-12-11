@@ -21,8 +21,8 @@
  *     key once in the page.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -1198,6 +1198,97 @@ async function runRelay(ctx, credentials, input, exec, options = {}) {
 }
 
 /* ------------------------------------------------------------------------- *
+ * Git push through the Host
+ *
+ * The push credential never reaches the model or a shell: the Host decrypts
+ * the channel key, writes a throwaway askpass helper (0700), runs git with the
+ * key only in that child process's environment, and removes the helper again.
+ * The model supplies only the repository path, the remote URL and the branch.
+ * ------------------------------------------------------------------------- */
+
+function pushRemoteAllowed(spec, remote) {
+  let url
+  try {
+    url = new URL(remote)
+  } catch {
+    throw new RelayError('BAD_REMOTE', 'the remote must be an absolute https URL')
+  }
+  if (url.protocol !== 'https:') throw new RelayError('BAD_REMOTE', 'git push is only allowed over https')
+  if (url.username !== '' || url.password !== '') throw new RelayError('BAD_REMOTE', 'the remote URL may not embed credentials')
+  const originHost = new URL(spec.origin).hostname
+  const host = url.hostname
+  const allowed = host === originHost || (originHost === 'api.github.com' && host === 'github.com')
+  if (!allowed) throw new RelayError('BAD_REMOTE', `the channel belongs to ${originHost}, so pushing to ${host} is not allowed`)
+  return url
+}
+
+function redactText(text, secret) {
+  let out = String(text)
+  if (typeof secret === 'string' && secret.length >= 4) out = out.split(secret).join('[redacted]')
+  out = out.replace(/k1:[A-Za-z0-9+/=]{20,}/g, '[redacted]')
+  return out
+}
+
+async function performPush(ctx, credentials, input, exec) {
+  const id = await resolveChannelReference(credentials, input.channel)
+  const spec = await readSpec(credentials, id)
+  if (spec === undefined) throw new RelayError('NO_CHANNEL', `there is no channel "${id}" yet`)
+  const secret = await readSecret(credentials, id)
+  if (secret === undefined) throw new RelayError('NO_KEY', `channel "${id}" has no key yet`)
+  const repository = typeof input.repository === 'string' ? input.repository.trim() : ''
+  if (repository === '' || !existsSync(repository)) throw new RelayError('BAD_REPOSITORY', 'repository must be an existing local git checkout')
+  if (!statSync(repository).isDirectory() || !existsSync(path.join(repository, '.git'))) throw new RelayError('BAD_REPOSITORY', 'repository must contain a .git directory')
+  const branch = typeof input.branch === 'string' ? input.branch.trim() : ''
+  if (!/^[A-Za-z0-9._/-]{1,80}$/.test(branch) || branch.startsWith('-')) throw new RelayError('BAD_BRANCH', 'branch must be a plain branch name')
+  pushRemoteAllowed(spec, typeof input.remote === 'string' ? input.remote : '')
+
+  const approval = typeof ctx?.get === 'function' ? ctx.get('approval') : undefined
+  if (approval === undefined || typeof approval.request !== 'function') throw new RelayError('NO_APPROVAL', 'git push needs the approval service')
+  if (exec?.agent === undefined) throw new RelayError('NO_APPROVAL', 'git push must run inside a model turn')
+  const outcome = await approval.request({
+    agent: exec.agent,
+    toolName: 'keytoagent',
+    callId: exec.callId,
+    reason: `KeyToAgent wants to run git push from ${repository} to ${input.remote} (${branch})`,
+    signal: exec.signal,
+  })
+  if (outcome !== 'allowed-once') throw new RelayError('NOT_APPROVED', `git push was not approved (${String(outcome)})`)
+
+  const helper = path.join(os.tmpdir(), `keytoagent-askpass-${randomBytes(8).toString('hex')}.sh`)
+  writeFileSync(
+    helper,
+    '#!/bin/sh\ncase "$1" in\n  *Username*) printf "%s\\n" x-access-token ;;\n  *) printf "%s\\n" "$KEYTOAGENT_GIT_TOKEN" ;;\nesac\n',
+    { mode: 0o700 },
+  )
+  const started = Date.now()
+  try {
+    const result = spawnSync('git', ['-C', repository, '-c', 'credential.helper=', 'push', input.remote, branch], {
+      timeout: 120000,
+      env: { ...process.env, GIT_ASKPASS: helper, GIT_TERMINAL_PROMPT: '0', KEYTOAGENT_GIT_TOKEN: secret },
+      encoding: 'utf8',
+    })
+    const combined = redactText(`${result.stdout ?? ''}${result.stderr ?? ''}`, secret).trim()
+    if (result.error !== undefined) throw new RelayError('PUSH_FAILED', redactText(String(result.error.message || result.error), secret))
+    if (result.status !== 0) {
+      audit(ctx, { channel: id, slot: spec.slot, name: spec.label, method: 'GIT', path: `push ${input.remote}#${branch}`, status: 1, ok: false, ms: Date.now() - started, redactions: 0 })
+      throw new RelayError('PUSH_FAILED', combined.split('\n').slice(-6).join('\n') || 'git push failed')
+    }
+    audit(ctx, { channel: id, slot: spec.slot, name: spec.label, method: 'GIT', path: `push ${input.remote}#${branch}`, status: 0, ok: true, ms: Date.now() - started, redactions: 0 })
+    return { ok: true, summary: combined.split('\n').slice(-8).join('\n') || 'git push finished' }
+  } catch (error) {
+    const text = redactText(`${error?.stdout?.toString?.() ?? ''}${error?.stderr?.toString?.() ?? error?.message ?? error}`, secret)
+    audit(ctx, { channel: id, slot: spec.slot, name: spec.label, method: 'GIT', path: `push ${input.remote}#${branch}`, status: 1, ok: false, ms: Date.now() - started, redactions: 0 })
+    throw new RelayError('PUSH_FAILED', text.split('\n').slice(-6).join('\n') || 'git push failed')
+  } finally {
+    try {
+      unlinkSync(helper)
+    } catch {
+      // already gone
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------- *
  * Audit ring
  * ------------------------------------------------------------------------- */
 
@@ -1627,6 +1718,7 @@ const toolOutput = {
     render(args, value) {
       if (value && Array.isArray(value.channels)) return renderChannels(value)
       if (value && typeof value.channel === 'string' && value.setup === true) return renderSetup(value)
+      if (value && value.ok === true && typeof value.summary === 'string') return textBlock(value.summary)
       if (value && Array.isArray(value.calls)) return renderAudit(value)
       if (value && typeof value.body === 'string' && typeof value.status === 'number') return renderCall(value)
       return textBlock(JSON.stringify(value))
@@ -1646,7 +1738,7 @@ function defineTool(ctx) {
       properties: {
         action: {
           type: 'string',
-          enum: ['channels', 'setup', 'call', 'audit'],
+          enum: ['channels', 'setup', 'call', 'git-push', 'audit'],
           description:
             'channels: what is set up and what still needs a key; setup: create a ready-made platform\'s channel and ask the human for the key in the page; call: send one request through a stored key; audit: review calls this process relayed.',
         },
@@ -1682,6 +1774,9 @@ function defineTool(ctx) {
           description:
             'For an OpenAI-compatible channel: which model to ask for. Omit it to use the channel\'s own default model; the Host merges it into a JSON body that does not set "model".',
         },
+        repository: { type: 'string', description: 'For "git-push": absolute path of a local git checkout to push.' },
+        remote: { type: 'string', description: 'For "git-push": https remote URL of the same host the channel belongs to.' },
+        branch: { type: 'string', description: 'For "git-push": branch to push, for example "main".' },
         limit: { type: 'number', description: 'How many recent calls "audit" returns, newest first. Defaults to 10, maximum 60.' },
       },
       required: ['action'],
@@ -1721,6 +1816,8 @@ function defineTool(ctx) {
         }
         case 'call':
           return await runRelay(ctx, credentials, input, exec)
+        case 'git-push':
+          return await performPush(ctx, credentials, input, exec)
         case 'audit': {
           const limit = clampNumber(input.limit, 1, 10, AUDIT_SIZE)
           return { calls: auditState(ctx).slice(-limit).reverse() }
@@ -1796,6 +1893,7 @@ export const __testing = {
   registerSkill,
   sealSecret,
   openSecret,
+  pushRemoteAllowed,
   masterKeys,
   registerRoute,
   normalizeDefaultHeaders,
