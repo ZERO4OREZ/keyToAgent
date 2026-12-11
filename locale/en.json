@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Platform keys",
+    "description": "Store a platform API key once, then let the agent use it without ever seeing it: pick a ready-made platform, paste the key, and the Host adds it to requests the platform allows.",
+    "detail": "docs/DETAIL.md"
+  }
+}

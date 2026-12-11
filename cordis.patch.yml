@@ -1,0 +1,7 @@
+# Bundle patch layer: one Host row loads the package main entry. The
+# `dsh.client` declaration in package.json makes the Web app load ./client.js as
+# the browser half under the same package name, which is also the sidebar entry
+# id and the key of the `main` panel page it opens.
+- insert:
+    - id: keyrelay
+      name: '@local/keyrelay'

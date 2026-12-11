@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Key relay</title>
+  <path d="M32 4 56 14v17c0 13-9.6 22.4-24 29.6C17.6 53.4 8 44 8 31V14Z" fill="#3a4350"/>
+  <path d="M32 12 49 19.2V31c0 9.4-7 16.4-17 21.8C22 47.4 15 40.4 15 31V19.2Z" fill="#eef1f6"/>
+  <circle cx="32" cy="27" r="6" fill="#247bbf"/>
+  <path d="M29.3 46.5h5.4l-.9-13h-3.6Z" fill="#247bbf"/>
+  <circle cx="51.5" cy="48" r="5" fill="#247bbf"/>
+  <circle cx="12.5" cy="48" r="5" fill="#247bbf"/>
+  <path d="M17.5 48h4.6M42 48h4.6" stroke="#8c96a6" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

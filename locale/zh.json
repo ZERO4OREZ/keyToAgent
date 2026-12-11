@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "平台钥匙",
+    "description": "把平台 API key 存一次，以后 Agent 就能替你办事却看不到它：选一个现成平台、粘一次钥匙，请求由 Host 加上钥匙、只发到该平台允许的范围。",
+    "detail": "docs/DETAIL.md"
+  }
+}
