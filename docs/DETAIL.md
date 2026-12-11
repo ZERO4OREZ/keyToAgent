@@ -1,4 +1,4 @@
-# 平台钥匙（Platform keys）
+# KeyToAgent（KeyToAgent）
 
 ## 它解决什么
 
@@ -8,11 +8,24 @@
 
 ## 三步就能用
 
-1. **选平台**：打开左侧栏「平台钥匙」，在常用平台里挑一个（GitHub、GitLab、Notion、Linear、OpenAI、DeepSeek、Slack、Stripe、Vercel、Figma、高德地图），点「添加」。地址、允许的方法、允许的路径、鉴权方式都已经替你填好；GitHub 通道既能读也能建仓库（建仓库这类写操作每次都会先问你）。
+1. **选平台**：打开左侧栏「KeyToAgent」，在常用平台里挑一个（GitHub、GitLab、Notion、Linear、OpenAI、DeepSeek、Slack、Stripe、Vercel、Figma、高德地图），点「添加」。地址、允许的方法、允许的路径、鉴权方式都已经替你填好；GitHub 通道既能读也能建仓库（建仓库这类写操作每次都会先问你）。
 2. **粘一次钥匙**：卡片里出现一个输入框，把从该平台后台生成的 key 粘进去，点「保存」。输入框上方有「在这创建钥匙」的直接链接。
 3. **直接说人话**：卡片出现一句示例（例如「帮我在 GitHub 上建一个叫 demo 的私有仓库」），照这句对 Agent 说就行。
 
 **不需要在会话里做任何配置。** 卡片上的「填入对话框」会把 **`用 /key-channel 1 号通道`** 这一句原样写进当前会话的输入框（切回对话、自动填好，改一下就能发）。 通道和钥匙存在本机凭证库（不属于某个会话），`keyrelay` 工具对所有会话生效。Agent 通过一个叫 **`key-channel`** 的 skill 认识这件事：它出现在每个会话的 skill 目录里；模型加载它时，拿到的是**实时**的通道清单（编号、id、名字、用途、**备注**、origin、允许方法、路径前缀、是否已配钥匙）以及规则（永不索要 key、多账号要区分、尊重备注里的能力边界、写操作可能审批）。任何增删改都会让 skill 目录缓存失效，所以新加的账号下一轮就能被看到。
+
+## 大模型式通道（base URL + key + 默认请求头 + 模型）
+
+自建一个大模型接口（OpenAI 兼容的网关、Groq、Together、本地 Ollama/LM Studio 等）时，一个通道就装下全部信息：
+
+| 字段 | 作用 |
+|---|---|
+| base URL | 例如 `https://api.example.com`（路径范围填 `/v1`） |
+| 钥匙 | 该服务的 API key，Host 注入 `Authorization: Bearer …` |
+| 默认请求头 | 每行一个 `Name: value`，例如 `X-Tenant: acme`；鉴权头与 Host/Cookie 等不允许写这里 |
+| 默认模型 | 例如 `gpt-4o-mini`；调用时若请求 JSON 里没有 `model`，Host 自动补上；也可以用工具参数 `model` 临时覆盖 |
+
+之后直接说「用 /key-channel 2 号通道，让这个模型把这段文字改成正式一点」，Agent 会 `POST /v1/chat/completions`，body 里只写 messages，模型名由通道提供。
 
 ## 一个平台多条通道
 
@@ -38,7 +51,7 @@
 
 ## Agent 也能替你建好空壳
 
-你只要说「我想让你帮我看 GitHub」，Agent 会调用工具的 `setup` 动作，把 GitHub 这条连接建好（不含钥匙），并告诉你：去「平台钥匙」页面粘一次钥匙。钥匙永远不会经过对话。
+你只要说「我想让你帮我看 GitHub」，Agent 会调用工具的 `setup` 动作，把 GitHub 这条连接建好（不含钥匙），并告诉你：去「KeyToAgent」页面粘一次钥匙。钥匙永远不会经过对话。
 
 ## 机制（为什么这样是安全的）
 

@@ -97,7 +97,9 @@ const hits = []
 
 function startServer() {
   const server = http.createServer((request, response) => {
-    hits.push({ method: request.method, url: request.url, headers: request.headers })
+    let received = ''
+    request.on('data', (chunk) => { received += chunk })
+    request.on('end', () => { hits.push({ method: request.method, url: request.url, headers: request.headers, body: received }) })
     const url = request.url
     if (url.startsWith('/slow-body')) {
       response.writeHead(200, { 'content-type': 'application/json' })
@@ -515,6 +517,57 @@ async function main() {
     const { channels } = await instance.tool.execute({ action: 'channels' })
     assert.equal(channels.every((channel) => channel.slot > 0), true)
     assert.ok(!JSON.stringify(channels).includes(SECRET))
+  })
+
+  check('an OpenAI-compatible channel carries base URL, key, headers and model', async () => {
+    const instance = harness({ approvalOutcome: 'allowed-once' })
+    await R.saveChannel(instance.ctx, {
+      label: 'My LLM',
+      baseUrl: base,
+      methods: ['GET', 'POST'],
+      paths: ['/v1'],
+      model: 'demo-model',
+      defaultHeaders: 'X-Tenant: acme\nX-Client: dsh',
+      id: 'mymodel',
+    })
+    await R.saveKey(instance.ctx, { channel: 'mymodel', key: SECRET })
+    const state = await R.stateOf(instance.ctx)
+    const channel = state.channels[0]
+    assert.equal(channel.model, 'demo-model')
+    assert.deepEqual(channel.defaultHeaders, { 'x-tenant': 'acme', 'x-client': 'dsh' })
+    // the default model is merged into a JSON body that does not set its own
+    const result = await instance.tool.execute({
+      action: 'call',
+      channel: '1',
+      method: 'POST',
+      path: '/v1/ok',
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    }, { agent: {} })
+    assert.equal(result.status, 200)
+    const wire = JSON.parse(hits.at(-1).body || '{}')
+    assert.equal(wire.model, 'demo-model')
+    assert.equal(hits.at(-1).headers['x-tenant'], 'acme')
+    // an explicit model wins for one call
+    const overridden = await instance.tool.execute({
+      action: 'call',
+      channel: 'mymodel',
+      method: 'POST',
+      path: '/v1/ok',
+      body: JSON.stringify({ messages: [] }),
+      model: 'other-model',
+    }, { agent: {} })
+    assert.equal(overridden.status, 200)
+    assert.equal(JSON.parse(hits.at(-1).body || '{}').model, 'other-model')
+  })
+
+  check('a default header cannot smuggle the credential or a forbidden name', async () => {
+    const instance = harness()
+    for (const headers of ['Authorization: Bearer x', 'Cookie: a=b', 'Host: evil', 'X-Test: a\r\nb']) {
+      await assert.rejects(
+        () => R.saveChannel(instance.ctx, { label: 'H', baseUrl: base, methods: ['GET'], paths: ['/ok'], defaultHeaders: headers }),
+        (error) => error.code === 'BAD_HEADERS',
+      )
+    }
   })
 
   check('a channel can be called by its number, id or exact name', async () => {

@@ -59,7 +59,7 @@ const RESPONSE_CAP_MAX = 40000
 const TIMEOUT_DEFAULT = 15000
 const AUDIT_SIZE = 60
 const USER_AGENT = 'dsh-keyrelay/1.1'
-const PAGE_LABEL_ZH = '平台钥匙'
+const PAGE_LABEL_ZH = 'KeyToAgent'
 
 /** Human-facing name/description text: single line, no control characters, capped. */
 function sanitizeText(value, limit) {
@@ -71,7 +71,7 @@ function sanitizeText(value, limit) {
     .trim()
     .slice(0, limit)
 }
-const PAGE_LABEL_EN = 'Platform keys'
+const PAGE_LABEL_EN = 'KeyToAgent'
 
 /** Patterns for credentials a channel key is not — caught when a response echoes them. */
 const TOKEN_PATTERNS = [
@@ -376,7 +376,7 @@ function skillBody(ctx, channels) {
     '## Configured channels',
   ]
   if (channels.length === 0) {
-    lines.push('', 'Nothing is configured yet. Offer one of the ready-made platforms and tell the human to add it in the Platform keys page (平台钥匙).')
+    lines.push('', 'Nothing is configured yet. Offer one of the ready-made platforms and tell the human to add it in the KeyToAgent page.')
   } else {
     lines.push('')
     for (const channel of channels) {
@@ -389,6 +389,7 @@ function skillBody(ctx, channels) {
         `  - origin ${channel.origin}`,
         `  - methods ${channel.methods.join(', ')}${writes}`,
         `  - paths ${channel.paths.join(', ')}`,
+        ...(channel.model === '' ? [] : [`  - default model ${channel.model}`]),
       )
     }
   }
@@ -397,7 +398,7 @@ function skillBody(ctx, channels) {
     '## How to call',
     '1. Use `keyrelay` with `action: "channels"` when you need the live list again (it reports key readiness too).',
     '2. `action: "call"` with `channel`, `method`, `path` (must stay inside the listed paths) and an optional JSON `body`. `channel` accepts the number above (a human saying "2 号" or "#2"), the id, or the exact quoted name.',
-    '3. A channel with no key yet is not usable: ask the human to open the Platform keys page (平台钥匙) and paste it there.',
+    '3. A channel with no key yet is not usable: ask the human to open the KeyToAgent page and paste it there.',
     '4. A platform with no channel can be scaffolded with `action: "setup"` and its preset id; the human then pastes the key in the page.',
     '',
     '## Rules',
@@ -586,6 +587,7 @@ function normalizeStoredSpec(id, raw) {
     label: sanitizeText(raw.label, 24) || id,
     purpose: sanitizeText(raw.purpose, 40),
     note: sanitizeText(raw.note, 200),
+    model: sanitizeText(raw.model, 80),
     slot: typeof raw.slot === 'number' && Number.isInteger(raw.slot) && raw.slot > 0 && raw.slot <= 99 ? raw.slot : 0,
     tagline: typeof raw.tagline === 'object' && raw.tagline !== null ? raw.tagline : { zh: '', en: '' },
     ability: typeof raw.ability === 'string' ? raw.ability : 'call this platform',
@@ -675,6 +677,33 @@ function slugify(value, fallback) {
 }
 
 /** Build a channel from either a ready-made platform or the advanced form. */
+function normalizeDefaultHeaders(raw, authHeader) {
+  if (raw === undefined || raw === null) return {}
+  let source = raw
+  if (typeof raw === 'string') {
+    source = {}
+    for (const line of raw.split('\n')) {
+      const text = line.trim()
+      if (text === '') continue
+      const at = text.indexOf(':')
+      if (at <= 0) throw new RelayError('BAD_HEADERS', `header line "${text}" needs "Name: value"`)
+      source[text.slice(0, at).trim()] = text.slice(at + 1).trim()
+    }
+  }
+  if (typeof source !== 'object' || Array.isArray(source)) throw new RelayError('BAD_HEADERS', 'default headers must be an object or "Name: value" lines')
+  const out = {}
+  for (const [rawName, rawValue] of Object.entries(source)) {
+    const name = String(rawName).trim().toLowerCase()
+    if (name === '' || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) throw new RelayError('BAD_HEADERS', `"${rawName}" is not a valid header name`)
+    if (FORBIDDEN_REQUEST_HEADERS.has(name)) throw new RelayError('BAD_HEADERS', `the "${name}" header may not be a default header`)
+    if (authHeader !== '' && name === authHeader.toLowerCase()) throw new RelayError('BAD_HEADERS', `the "${name}" header is the channel credential`)
+    if (typeof rawValue !== 'string') throw new RelayError('BAD_HEADERS', `header "${name}" needs a string value`)
+    if (rawValue.length > 4000 || /[\r\n\u0000]/.test(rawValue)) throw new RelayError('BAD_HEADERS', `header "${name}" has an unusable value`)
+    out[name] = rawValue
+  }
+  return out
+}
+
 function validateChannel(input, credentials) {
   if (input === null || typeof input !== 'object') throw new RelayError('BAD_INPUT', 'expected a channel object')
   if (typeof input.preset === 'string' && input.preset !== '') {
@@ -682,6 +711,7 @@ function validateChannel(input, credentials) {
     const name = sanitizeText(input.label, 24)
     if (name !== '') spec.label = name
     spec.purpose = sanitizeText(input.purpose, 40)
+    spec.model = sanitizeText(input.model, 80)
     if (sanitizeText(input.note, 200) !== '') spec.note = sanitizeText(input.note, 200)
     return spec
   }
@@ -714,6 +744,8 @@ function validateChannel(input, credentials) {
     label: name || id,
     purpose: sanitizeText(input.purpose, 40),
     note: sanitizeText(input.note, 200),
+    model: sanitizeText(input.model, 80),
+    defaultHeaders: normalizeDefaultHeaders(input.defaultHeaders, authHeader),
     ability: 'call the configured platform',
     test: testPath === '' ? undefined : { method: 'GET', path: testPath },
     baseUrl,
@@ -950,6 +982,18 @@ async function runRelay(ctx, credentials, input, exec, options = {}) {
       else headers['content-type'] = 'application/json'
     }
   }
+  const chosenModel = sanitizeText(input.model, 80) !== '' ? sanitizeText(input.model, 80) : spec.model
+  if (BODY_METHODS.has(method) && body !== undefined && chosenModel !== '') {
+    try {
+      const parsed = JSON.parse(body)
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.model === undefined) {
+        parsed.model = chosenModel
+        body = JSON.stringify(parsed)
+      }
+    } catch {
+      // a non-JSON body keeps its own shape
+    }
+  }
   if (spec.authQuery !== '') url.searchParams.set(spec.authQuery, secret)
   else if (spec.authHeader !== '') headers[spec.authHeader.toLowerCase()] = `${spec.authPrefix}${secret}`
 
@@ -1060,6 +1104,8 @@ async function channelView(credentials, id) {
     name: spec.label,
     purpose: spec.purpose,
     note: spec.note !== '' ? spec.note : (PRESET_BY_ID.get(spec.preset)?.note ?? ''),
+    model: spec.model,
+    defaultHeaders: spec.defaultHeaders,
     slot: spec.slot,
     // Catalog copy stays fresh for a ready-made platform; the human's own
     // fields stay what the human wrote.
@@ -1267,6 +1313,8 @@ async function renameChannel(ctx, input) {
   spec.label = label
   if (input.purpose !== undefined) spec.purpose = sanitizeText(input.purpose, 40)
   if (input.note !== undefined) spec.note = sanitizeText(input.note, 200)
+  if (input.model !== undefined) spec.model = sanitizeText(input.model, 80)
+  if (input.defaultHeaders !== undefined && spec.preset === '') spec.defaultHeaders = normalizeDefaultHeaders(input.defaultHeaders, spec.authHeader)
   await writeSpec(credentials, spec)
   invalidateSkill(ctx)
   return stateOf(ctx)
@@ -1360,7 +1408,9 @@ async function handleOp(ctx, request) {
       case 'saveChannel':
         return jsonOk(await saveChannel(ctx, body.channel ?? {}))
       case 'renameChannel':
-        return jsonOk(await renameChannel(ctx, { channel: body.channel, label: body.label, purpose: body.purpose, note: body.note }))
+        return jsonOk(
+          await renameChannel(ctx, { channel: body.channel, label: body.label, purpose: body.purpose, note: body.note, model: body.model, defaultHeaders: body.defaultHeaders }),
+        )
       case 'deleteChannel':
         return jsonOk(await deleteChannel(ctx, { channel: body.channel }))
       case 'setKey':
@@ -1399,7 +1449,8 @@ function renderChannels(value) {
     const paths = Array.isArray(channel.paths) ? channel.paths.join(', ') : '/'
     const purpose = channel.purpose ? ` — ${channel.purpose}` : ''
     const note = channel.note ? ` · note: ${channel.note}` : ''
-    return `- #${channel.slot} · id ${channel.id}: "${channel.name}"${purpose}${note} · ${state} · ${methods} on ${origin} · paths ${paths}${writes}`
+    const model = channel.model ? ` · model ${channel.model}` : ''
+    return `- #${channel.slot} · id ${channel.id}: "${channel.name}"${purpose}${note} · ${state} · ${methods} on ${origin} · paths ${paths}${model}${writes}`
   })
   return textBlock(`${lines.join('\n')}\n\n(${route})`)
 }
@@ -1485,6 +1536,11 @@ function defineTool(ctx) {
         },
         body: { type: 'string', description: 'Request body for POST, PUT, PATCH or DELETE. Sent as JSON unless contentType says otherwise.' },
         contentType: { type: 'string', enum: ['json', 'text', 'form'], description: 'How to encode body: JSON (default), plain text, or form-encoded.' },
+        model: {
+          type: 'string',
+          description:
+            'For an OpenAI-compatible channel: which model to ask for. Omit it to use the channel\'s own default model; the Host merges it into a JSON body that does not set "model".',
+        },
         limit: { type: 'number', description: 'How many recent calls "audit" returns, newest first. Defaults to 10, maximum 60.' },
       },
       required: ['action'],
@@ -1583,6 +1639,7 @@ export function apply(ctx) {
 /** Internal helpers a contract test drives without a live Harness. */
 export const __testing = {
   registerSkill,
+  normalizeDefaultHeaders,
   ensureSlots,
   allocateSlot,
   resolveChannelReference,

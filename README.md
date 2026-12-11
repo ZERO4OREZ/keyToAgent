@@ -1,4 +1,4 @@
-# Platform keys
+# KeyToAgent
 
 The agent gets a capability, not a credential. Three steps: pick a platform, paste the key once, say what you want.
 

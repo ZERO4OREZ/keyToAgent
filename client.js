@@ -30,8 +30,8 @@ window.__ModuleLoader__.load({
 
     const TEXT = {
       zh: {
-        tab: '平台钥匙',
-        title: '平台钥匙',
+        tab: 'KeyToAgent',
+        title: 'KeyToAgent',
         subtitle: '让 Agent 帮你查 GitHub、Notion、高德地图上的事，钥匙只留在这台电脑。',
         safety: '钥匙不会进入对话或日志；但同一账号下的程序（包括 Agent 的终端）仍可能读到它（详见插件说明）。',
         step1: '选平台',
@@ -76,6 +76,11 @@ window.__ModuleLoader__.load({
         addAnother: '＋ 再加一条通道',
         addFormTitle: '添加「{name}」通道',
         keyLabel: '钥匙',
+        modelLabel: '默认模型（OpenAI 兼容接口可填）',
+        modelPlaceholder: '例如 gpt-4o-mini、deepseek-chat',
+        headersLabel: '默认请求头（每行一个 Name: Value，可选）',
+        headersPlaceholder: '例如：X-Custom: 1',
+        modelShort: '模型',
         noteShort: '备注（这条 key 能做什么，可不填）',
         addSubmit: '添加通道',
         addAnotherTitle: '再加一条「{name}」通道',
@@ -154,8 +159,8 @@ window.__ModuleLoader__.load({
         reasonOther: '平台返回了 HTTP {n}',
       },
       en: {
-        tab: 'Platform keys',
-        title: 'Platform keys',
+        tab: 'KeyToAgent',
+        title: 'KeyToAgent',
         subtitle: 'Let the agent look things up on GitHub, Notion, Amap and more — while the key stays on this machine.',
         safety: 'The key never enters the conversation or a log — but a program running as your account (including the agent’s terminal) can still read it (see the plugin notes).',
         step1: 'Pick a platform',
@@ -200,6 +205,11 @@ window.__ModuleLoader__.load({
         addAnother: '+ Add another channel',
         addFormTitle: 'Add a “{name}” channel',
         keyLabel: 'Key',
+        modelLabel: 'Default model (OpenAI-compatible APIs)',
+        modelPlaceholder: 'e.g. gpt-4o-mini, deepseek-chat',
+        headersLabel: 'Default headers (one "Name: value" per line, optional)',
+        headersPlaceholder: 'e.g. X-Custom: 1',
+        modelShort: 'Model',
         noteShort: 'Note — what this key may do (optional)',
         addSubmit: 'Add channel',
         addAnotherTitle: 'Another “{name}” channel',
@@ -439,6 +449,8 @@ window.__ModuleLoader__.load({
       const [renameName, setRenameName] = useState('')
       const [renamePurpose, setRenamePurpose] = useState('')
       const [renameNote, setRenameNote] = useState('')
+      const [renameModel, setRenameModel] = useState('')
+      const [renameHeaders, setRenameHeaders] = useState('')
       const [addingAnother, setAddingAnother] = useState(false)
       const [addKey, setAddKey] = useState('')
       const [addNote, setAddNote] = useState('')
@@ -562,6 +574,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'kr-tag' }, pick(channel?.tagline ?? preset.tagline, locale)),
         channel?.purpose ? h('div', { className: 'kr-purpose' }, channel.purpose) : null,
         channel?.note ? h('div', { className: 'kr-note-channel' }, channel.note) : null,
+        channel?.model ? h('div', { className: 'kr-purpose' }, `${T.modelShort}: ${channel.model}`) : null,
 
         // not added yet: the form asks for the key and the note together
         !added && !addingAnother
@@ -673,6 +686,22 @@ window.__ModuleLoader__.load({
               h('input', { className: 'kr-input', value: renamePurpose, placeholder: T.purposePlaceholder, onChange: (e) => setRenamePurpose(e.target.value) }),
               h('div', { className: 'kr-help' }, T.noteLabel),
               h('input', { className: 'kr-input', value: renameNote, placeholder: T.notePlaceholder, onChange: (e) => setRenameNote(e.target.value) }),
+              h('div', { className: 'kr-help' }, T.modelLabel),
+              h('input', { className: 'kr-input mono', value: renameModel, placeholder: T.modelPlaceholder, spellCheck: false, onChange: (e) => setRenameModel(e.target.value) }),
+              preset.id === channel.preset
+                ? h(
+                    React.Fragment,
+                    null,
+                    h('div', { className: 'kr-help' }, T.headersLabel),
+                    h('textarea', {
+                      className: 'kr-input mono',
+                      rows: 3,
+                      value: renameHeaders,
+                      placeholder: T.headersPlaceholder,
+                      onChange: (e) => setRenameHeaders(e.target.value),
+                    }),
+                  )
+                : null,
               h(
                 'div',
                 { className: 'kr-actions' },
@@ -683,7 +712,7 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     disabled: busy || renameName.trim() === '',
                     onClick: async () => {
-                      const ok = await onRename(channel.id, renameName.trim(), renamePurpose.trim(), renameNote.trim())
+                      const ok = await onRename(channel.id, renameName.trim(), renamePurpose.trim(), renameNote.trim(), renameModel.trim(), renameHeaders)
                       if (ok) setRenaming(false)
                     },
                   },
@@ -843,10 +872,13 @@ window.__ModuleLoader__.load({
       const [methods, setMethods] = useState(['GET'])
       const [paths, setPaths] = useState('')
       const [testPath, setTestPath] = useState('')
+      const [key, setKey] = useState('')
+      const [model, setModel] = useState('')
+      const [headers, setHeaders] = useState('')
       const toggle = (method) => setMethods((current) => (current.includes(method) ? current.filter((entry) => entry !== method) : [...current, method]))
       const formError = error && error.scope === 'custom'
       const submit = useCallback(async () => {
-        const ok = await onCreate({
+        const channel = {
           label: name.trim(),
           baseUrl: addr.trim(),
           auth,
@@ -857,17 +889,23 @@ window.__ModuleLoader__.load({
             .map((entry) => entry.trim())
             .filter(Boolean),
           testPath: testPath.trim(),
-        })
+          model: model.trim(),
+          defaultHeaders: headers,
+        }
+        const ok = await onCreate(channel, key.trim())
         if (ok) {
           setName('')
           setAddr('')
           setPaths('')
           setTestPath('')
+          setKey('')
+          setModel('')
+          setHeaders('')
           setMethods(['GET'])
           setAuth('bearer')
           onClose()
         }
-      }, [name, addr, auth, param, methods, paths, testPath, onCreate, onClose])
+      }, [name, addr, auth, param, methods, paths, testPath, key, model, headers, onCreate, onClose])
 
       return h(
         'div',
@@ -894,6 +932,39 @@ window.__ModuleLoader__.load({
             { className: 'kr-field' },
             h('label', { className: 'kr-lbl', htmlFor: 'kr-custom-addr' }, T.addr),
             h('input', { id: 'kr-custom-addr', className: 'kr-input mono', value: addr, placeholder: T.addrPlaceholder, spellCheck: false, onChange: (e) => setAddr(e.target.value) }),
+          ),
+          h(
+            'div',
+            { className: 'kr-field wide' },
+            h('label', { className: 'kr-lbl', htmlFor: 'kr-custom-key' }, T.keyLabel),
+            h('input', {
+              id: 'kr-custom-key',
+              className: 'kr-input mono',
+              type: 'password',
+              value: key,
+              placeholder: T.keyPlaceholder,
+              spellCheck: false,
+              onChange: (e) => setKey(e.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'kr-field' },
+            h('label', { className: 'kr-lbl', htmlFor: 'kr-custom-model' }, T.modelLabel),
+            h('input', { id: 'kr-custom-model', className: 'kr-input mono', value: model, placeholder: T.modelPlaceholder, spellCheck: false, onChange: (e) => setModel(e.target.value) }),
+          ),
+          h(
+            'div',
+            { className: 'kr-field' },
+            h('label', { className: 'kr-lbl', htmlFor: 'kr-custom-headers' }, T.headersLabel),
+            h('textarea', {
+              id: 'kr-custom-headers',
+              className: 'kr-input mono',
+              rows: 2,
+              value: headers,
+              placeholder: T.headersPlaceholder,
+              onChange: (e) => setHeaders(e.target.value),
+            }),
           ),
           h(
             'div',
@@ -954,7 +1025,7 @@ window.__ModuleLoader__.load({
             {
               className: 'kr-btn primary',
               type: 'button',
-              disabled: busy || name.trim() === '' || addr.trim() === '' || methods.length === 0,
+              disabled: busy || name.trim() === '' || addr.trim() === '' || key.trim() === '' || methods.length === 0,
               onClick: submit,
             },
             T.create,
@@ -1136,8 +1207,8 @@ window.__ModuleLoader__.load({
       const custom = channels.filter((channel) => channel.preset === '')
 
       const onRename = useCallback(
-        async (channel, label, purpose, note) => {
-          const ok = await run({ op: 'renameChannel', channel, label, purpose, note }, 'card', channel)
+        async (channel, label, purpose, note, model, defaultHeaders) => {
+          const ok = await run({ op: 'renameChannel', channel, label, purpose, note, model, defaultHeaders }, 'card', channel)
           return ok !== null
         },
         [run],
@@ -1313,17 +1384,15 @@ window.__ModuleLoader__.load({
                   busy,
                   error,
                   onDismissError: () => setError(null),
-                  onCreate: async (channel) => {
-                    const before = new Set(channels.map((entry) => entry.id))
+                  onCreate: async (channel, key) => {
+                    const before = new Set(channelsRef.current.map((entry) => entry.id))
                     const next = await run({ op: 'saveChannel', channel }, 'custom')
-                    if (!next) return false
+                    if (next === null) return false
                     const added = next.channels.find((entry) => !before.has(entry.id))
-                    if (added) {
-                      // Focus the platform that was just created, wherever it landed.
-                      setAutoKey(added.id)
-                      setNotice({ kind: 'good', text: fill(T.customAdded, { name: added.name }) })
-                    }
-                    return true
+                    if (added === undefined) return false
+                    const stored = await run({ op: 'setKey', channel: added.id, key }, 'custom', added.id)
+                    if (stored !== null) setNotice({ kind: 'good', text: T.keySaved })
+                    return stored !== null
                   },
                   onClose: () => setCustomOpen(false),
                 })

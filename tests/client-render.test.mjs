@@ -74,7 +74,7 @@ assert.match(icon, /<svg/i, 'the sidebar icon must render as SVG')
 
 const page = ReactDOMServer.renderToStaticMarkup(React.createElement(registered[1].component, { locale: 'zh' }))
 assert.ok(page.length > 400, 'the page must render content')
-assert.match(page, /平台钥匙/, 'the page must show its Chinese title')
+assert.match(page, /KeyToAgent/, 'the page must show the product name')
 assert.match(page, /选平台/, 'the page must show the three onboarding steps')
 assert.match(page, /常用平台/, 'the page must show the platform section')
 assert.match(page, /进阶/, 'the advanced form must stay folded by default')
@@ -93,7 +93,7 @@ const englishCtx = { ...ctx, get: (name) => (name === 'locale' ? { getLocale: ()
 registered.length = 0
 english.apply(englishCtx)
 const enPage = ReactDOMServer.renderToStaticMarkup(React.createElement(registered[1].component, { locale: 'en' }))
-assert.match(enPage, /Platform keys/, 'the page must follow the active locale')
+assert.match(enPage, /KeyToAgent/, 'the page must follow the active locale')
 assert.match(enPage, /Pick a platform/)
 assert.equal(/[\u4e00-\u9fff]/.test(enPage), false, 'the English page must not fall back to hardcoded Chinese')
 
