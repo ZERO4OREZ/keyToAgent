@@ -685,6 +685,35 @@ async function main() {
     }
   })
 
+  check('the page route heals when the connection service appears late', () => {
+    const routes = []
+    let injectCallback = null
+    const connection = { fetch: { register(route) { routes.push(route.path); return () => {} } } }
+    const ctx = {
+      get: () => undefined,
+      effect(fn) { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
+      inject(deps, callback) { injectCallback = callback },
+    }
+    R.registerRoute(ctx)
+    assert.equal(routes.length, 0, 'nothing can be mounted before connection exists')
+    assert.equal(typeof injectCallback, 'function', 'the plugin must wait for the service')
+    injectCallback({ get: (name) => (name === 'connection' ? connection : undefined) })
+    assert.deepEqual(routes.sort(), ['/api/keyrelay/op', '/api/keytoagent/op'])
+  })
+
+  check('an unreadable sealed key is reported instead of looking empty', async () => {
+    const instance = harness()
+    await R.saveChannel(instance.ctx, { label: 'Damaged', baseUrl: base, methods: ['GET'], paths: ['/ok'], id: 'damaged' })
+    await R.saveKey(instance.ctx, { channel: 'damaged', key: SECRET })
+    await instance.credentials.modifyRecord('keyrelay/damaged-cred', async () => ({
+      kind: 'api-key',
+      key: 'k1:' + Buffer.from('not-a-real-envelope').toString('base64'),
+    }))
+    const state = await R.stateOf(instance.ctx)
+    assert.equal(state.channels[0].keyState, 'unreadable')
+    assert.equal(state.channels[0].keySet, false)
+  })
+
   check('the agent tool is named keytoagent and both page routes are mounted', async () => {
     const registered = []
     const routes = []

@@ -714,11 +714,18 @@ async function readSecret(credentials, id) {
   return value
 }
 
-async function hasSecret(credentials, id) {
+async function secretState(credentials, id) {
   try {
-    return (await readSecret(credentials, id)) !== undefined
-  } catch {
-    return false
+    const record = await credentials.readRecord(secretKey(id))
+    if (record === undefined || record.kind !== 'api-key') return 'missing'
+    const value = record.key
+    if (typeof value !== 'string' || value === '') return 'missing'
+    if (!value.startsWith(SECRET_PREFIX)) return 'ready'
+    return openSecret(value) === undefined ? 'missing' : 'ready'
+  } catch (error) {
+    // A sealed value that cannot be opened is a damaged/wrong-wrapping-key
+    // state, not an absent key: the human must replace it.
+    return 'unreadable'
   }
 }
 
@@ -1384,6 +1391,7 @@ function recentCalls(ctx) {
 async function channelView(credentials, id) {
   const spec = await readSpec(credentials, id)
   if (spec === undefined) return undefined
+  const keyState = await secretState(credentials, id)
   return {
     id: spec.id,
     name: spec.label,
@@ -1401,7 +1409,8 @@ async function channelView(credentials, id) {
     keyHow: PRESET_BY_ID.get(spec.preset)?.keyHow ?? spec.keyHow,
     example: PRESET_BY_ID.get(spec.preset)?.example ?? spec.example,
     preset: spec.preset,
-    keySet: await hasSecret(credentials, id),
+    keyState,
+    keySet: keyState === 'ready',
     origin: spec.origin,
     methods: spec.methods,
     paths: spec.paths,
@@ -1412,6 +1421,7 @@ async function channelView(credentials, id) {
 }
 
 async function stateOf(ctx) {
+  registerRoute(ctx)
   const credentials = credentialsOf(ctx)
   try {
     await ensureSlots(credentials)
@@ -1447,7 +1457,10 @@ async function stateOf(ctx) {
     broken,
     orphaned,
     page: { zh: PAGE_LABEL_ZH, en: PAGE_LABEL_EN },
-    route: routeFacts.get(ctx) ?? { via: 'unknown' },
+    route: {
+      via: routeFacts.get(ctx)?.via ?? 'unknown',
+      path: routeFacts.get(ctx)?.path ?? '',
+    },
   }
 }
 
@@ -1722,7 +1735,10 @@ const textBlock = (text) => [{ type: 'text', text: String(text) }]
 const pick = (text, locale) => (typeof text === 'object' && text !== null ? (text[locale] ?? text.en ?? text.zh ?? '') : String(text ?? ''))
 
 function renderChannels(value) {
-  const route = value.route?.via === 'missing' ? 'OPERATION ROUTE NOT MOUNTED (the page cannot save or test anything; restart the app once)' : `page route via ${value.route?.via ?? 'unknown'}`
+  const route =
+    value.route?.via === 'missing' || value.route?.via === 'failed' || value.route?.via === 'unknown'
+      ? '\n\n(page route is not mounted: the KeyToAgent page cannot save or test anything; restart DSH once)'
+      : ''
   if (value.channels.length === 0) {
     return textBlock(
       `No platform is set up yet. Offer the human one of the ready-made platforms, then call this tool with action "setup" and that platform id — they only have to paste the key once in the Platform keys page.\n\n(${route})`,
@@ -1739,7 +1755,7 @@ function renderChannels(value) {
     const model = channel.model ? ` · model ${channel.model}` : ''
     return `- #${channel.slot} · id ${channel.id}: "${channel.name}"${purpose}${note} · ${state} · ${methods} on ${origin} · paths ${paths}${model}${writes}`
   })
-  return textBlock(`${lines.join('\n')}\n\n(${route})`)
+  return textBlock(`${lines.join('\n')}${route}`)
 }
 
 function renderSetup(value) {
@@ -1870,7 +1886,10 @@ function defineTool(ctx) {
             keyHint: channel?.keyHint ?? '',
             example: pick(channel?.example, 'zh'),
             page: { zh: PAGE_LABEL_ZH, en: PAGE_LABEL_EN },
-    route: routeFacts.get(ctx) ?? { via: 'unknown' },
+    route: {
+      via: routeFacts.get(ctx)?.via ?? 'unknown',
+      path: routeFacts.get(ctx)?.path ?? '',
+    },
           }
         }
         case 'call':
@@ -1895,46 +1914,92 @@ function defineTool(ctx) {
 
 const routeFacts = new WeakMap()
 
+/**
+ * Mount the page's op route on the Connection fetch carrier.
+ *
+ * The Connection service is not guaranteed to be visible at the instant a
+ * plugin activates (a hot reload can land before the web layer). Registering
+ * once and silently giving up left the page without a route and looked like a
+ * network failure, so this retries: immediately, through ctx.inject when the
+ * service appears later, and on a short timer as a last resort.
+ */
+function mountOpsRoute(ctx, connection) {
+  const facts = routeFacts.get(ctx) ?? {}
+  const mounted = facts.mounted instanceof Set ? facts.mounted : new Set()
+  const mount = (path, tag) => {
+    if (mounted.has(path)) return
+    ctx.effect(
+      () =>
+        connection.fetch.register({
+          path,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: (request) => handleOp(ctx, request),
+        }),
+      tag,
+    )
+    mounted.add(path)
+  }
+  mount('/api/keytoagent/op', 'keytoagent: op route (connection)')
+  mount('/api/keyrelay/op', 'keytoagent: op route (legacy alias)')
+  routeFacts.set(ctx, { via: 'connection', path: '/api/keytoagent/op', mounted })
+  return true
+}
+
 function registerRoute(ctx) {
-  const report = (value) => routeFacts.set(ctx, value)
+  const facts = routeFacts.get(ctx)
+  if (facts?.via === 'connection') return true
   const connection = typeof ctx?.get === 'function' ? ctx.get('connection') : undefined
   if (typeof connection?.fetch?.register === 'function') {
-    ctx.effect(
-      () =>
-        connection.fetch.register({
-          path: '/api/keytoagent/op',
-          methods: ['POST'],
-          requestBody: 'buffered',
-          fetch: (request) => handleOp(ctx, request),
-        }),
-      'keytoagent: op route (connection)',
-    )
-    ctx.effect(
-      () =>
-        connection.fetch.register({
-          path: '/api/keyrelay/op',
-          methods: ['POST'],
-          requestBody: 'buffered',
-          fetch: (request) => handleOp(ctx, request),
-        }),
-      'keytoagent: legacy op route',
-    )
-    report({ via: 'connection', path: '/api/keytoagent/op' })
-    return true
+    try {
+      return mountOpsRoute(ctx, connection)
+    } catch (error) {
+      routeFacts.set(ctx, { via: 'failed', message: String(error?.message || error) })
+    }
   }
-  const webServer = typeof ctx?.get === 'function' ? ctx.get('webServer') : undefined
-  if (typeof webServer?.register === 'function') {
-    ctx.effect(
-      () => webServer.register({ kind: 'exact', path: '/api/keytoagent/op', resource: (request) => handleOp(ctx, request) }),
-      'keytoagent: op route (webServer)',
-    )
-    ctx.effect(
-      () => webServer.register({ kind: 'exact', path: '/api/keyrelay/op', resource: (request) => handleOp(ctx, request) }),
-      'keytoagent: legacy op route',
-    )
-    report({ via: 'webServer', path: '/api/keytoagent/op' })
-    return true
+
+  // The service may mount after this plugin: ask Cordis to call back when it
+  // exists, then mount for real.
+  try {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['connection'], (inner) => {
+        const late = typeof inner?.get === 'function' ? inner.get('connection') : undefined
+        if (typeof late?.fetch?.register !== 'function') return
+        const lateCtx = { get: (name) => (name === 'connection' ? late : ctx.get(name)), effect: ctx.effect.bind(ctx) }
+        try {
+          mountOpsRoute(lateCtx, late)
+        } catch (error) {
+          routeFacts.set(ctx, { via: 'failed', message: String(error?.message || error) })
+        }
+      })
+    }
+  } catch {
+    // ctx.inject is optional; the timer below still covers it
   }
+
+  // Last resort: poll briefly for the service, so a late mount also recovers.
+  if (typeof ctx.timer?.interval === 'function') {
+    let attempts = 0
+    ctx.effect(() => {
+      const dispose = ctx.timer.interval(() => {
+        attempts += 1
+        if (routeFacts.get(ctx)?.via === 'connection' || attempts > 40) {
+          dispose()
+          return
+        }
+        const late = ctx.get('connection')
+        if (typeof late?.fetch?.register !== 'function') return
+        try {
+          mountOpsRoute(ctx, late)
+          dispose()
+        } catch {
+          // keep trying until the budget is spent
+        }
+      }, 500)
+      return dispose
+    }, 'keytoagent: op route retry timer')
+  }
+  routeFacts.set(ctx, { via: 'missing' })
   return false
 }
 

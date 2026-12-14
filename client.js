@@ -139,7 +139,13 @@ window.__ModuleLoader__.load({
         redacted: '处已脱敏',
         footnote: '钥匙写进本机凭证库，不进对话、不进日志。和你同一账号的程序仍可能读到它——这是信息流隔离，不是系统级隔离。',
         failed: '没成功',
-        refreshFailed: '本地服务暂时连不上，几秒后会自动重试。',
+        refreshFailed: '本地接口暂时不可用，正在重试。',
+        refreshDetailMissing: '插件接口没有注册：到 Plugins 页确认 KeyToAgent 已启用，然后重启一次 DSH。',
+        refreshDetailAuth: '页面会话已失效：刷新页面即可恢复。',
+        refreshDetailNetwork: '连不上本机服务：检查 DSH 是否还在运行。',
+        retry: '重试',
+        unreadable: '钥匙无法解密',
+        unreadableHint: '包裹密钥变了或丢失；请换一把钥匙。',
         noticeClose: '关闭提示',
         errStore: '这台机器的凭证库没装好，先检查插件是否正常',
         errKey: '钥匙不对：太短，或者复制时带了空格',
@@ -149,6 +155,9 @@ window.__ModuleLoader__.load({
         errHeader: '请求头名字不合法',
         errBody: '请求内容不对',
         errTransport: '连不上这个平台，检查一下网络或地址',
+        errLocalDown: '连不上本机的 KeyToAgent 服务，稍后会自动重试',
+        errSessionExpired: '页面会话失效了，刷新页面即可',
+        errEndpointMissing: '插件接口没有注册：到 Plugins 页确认 KeyToAgent 已启用，然后重启一次 DSH',
         errDenied: '这次操作没有被批准',
         errNoChannel: '这个平台还没加进来',
         errExists: '已经有一个同名的平台了，换个名字再试',
@@ -274,7 +283,13 @@ window.__ModuleLoader__.load({
         redacted: 'redacted',
         footnote: 'The key is written to the local credential file, never to the conversation or a log. A program running as your account can still read it — information-flow isolation, not OS-level isolation.',
         failed: 'Failed',
-        refreshFailed: 'The local service is unreachable; retrying automatically.',
+        refreshFailed: 'The local endpoint is unavailable; retrying.',
+        refreshDetailMissing: 'The plugin endpoint is not mounted: check that KeyToAgent is enabled in Plugins, then restart DSH once.',
+        refreshDetailAuth: 'This page session expired: reload the page.',
+        refreshDetailNetwork: 'The local service is not reachable: check that DSH is still running.',
+        retry: 'Retry',
+        unreadable: 'Key cannot be decrypted',
+        unreadableHint: 'The wrapping key changed or went missing; replace the key.',
         noticeClose: 'Dismiss',
         errStore: 'The local credential store is not mounted',
         errKey: 'That key is too short, or the paste carried spaces',
@@ -284,6 +299,9 @@ window.__ModuleLoader__.load({
         errHeader: 'That header name is not valid',
         errBody: 'That request body is not valid',
         errTransport: 'Cannot reach the platform; check the network or the address',
+        errLocalDown: 'Cannot reach the local KeyToAgent endpoint; retrying automatically',
+        errSessionExpired: 'The page session expired; reload the page',
+        errEndpointMissing: 'The plugin endpoint is not mounted: enable KeyToAgent in Plugins, then restart DSH once',
         errDenied: 'This action was not approved',
         errNoChannel: 'That platform is not set up yet',
         errExists: 'A platform with that name already exists; pick another name',
@@ -390,20 +408,46 @@ window.__ModuleLoader__.load({
       )
     }
 
-    async function op(payload) {
-      const response = await fetch(OP_PATH, {
+    const LEGACY_OP_PATH = 'api/keyrelay/op'
+    let knownOpPath = OP_PATH
+
+    async function callOp(path, payload) {
+      const response = await fetch(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
       })
       const data = await response.json().catch(() => null)
-      if (data === null) throw Object.assign(new Error(`HTTP ${response.status}`), { code: 'ROUTE' })
-      if (data.ok !== true) {
-        const error = new Error(data.error?.message || 'operation failed')
-        error.code = data.error?.code
-        throw error
+      return { response, data }
+    }
+
+    /** Both routes exist so a cached page bundle still reaches the Host. */
+    async function op(payload) {
+      const paths = knownOpPath === OP_PATH ? [OP_PATH, LEGACY_OP_PATH] : [knownOpPath, OP_PATH]
+      let missing = true
+      for (const path of paths) {
+        let result
+        try {
+          result = await callOp(path, payload)
+        } catch (failure) {
+          continue
+        }
+        const { response, data } = result
+        if (data === null) {
+          if (response.status === 404 || response.status === 405) continue
+          missing = false
+          throw Object.assign(new Error(`HTTP ${response.status}`), { code: response.status === 401 || response.status === 403 ? 'AUTH' : 'ROUTE' })
+        }
+        knownOpPath = path
+        missing = false
+        if (data.ok !== true) {
+          const error = new Error(data.error?.message || 'operation failed')
+          error.code = data.error?.code
+          throw error
+        }
+        return data.value
       }
-      return data.value
+      throw Object.assign(new Error('the plugin endpoint is missing'), { code: missing ? 'MISSING' : 'ROUTE' })
     }
 
     const pick = (value, locale) => (value && typeof value === 'object' ? value[locale] || value.en || value.zh || '' : String(value ?? ''))
@@ -414,17 +458,29 @@ window.__ModuleLoader__.load({
       const code = error.code || ''
       if (code === 'NO_STORE') return T.errStore
       if (code === 'BAD_KEY') return T.errKey
+      if (code === 'NO_KEY') return T.unreadableHint
       if (code === 'BAD_BASE_URL' || code === 'BAD_CHANNEL_ID') return T.errAddress
       if (code === 'BAD_PATH' || code === 'PATH_NOT_ALLOWED') return T.errPath
       if (code === 'BAD_METHOD' || code === 'METHOD_NOT_ALLOWED' || code === 'NO_PROBE') return T.errMethod
       if (code === 'BAD_HEADERS') return T.errHeader
       if (code === 'BAD_INPUT' || code === 'BAD_BODY' || code === 'BAD_OP') return T.errBody
-      if (code === 'TRANSPORT' || code === 'ROUTE') return T.errTransport
+      if (code === 'TRANSPORT') return T.errTransport
+      if (code === 'MISSING') return T.errEndpointMissing
+      if (code === 'AUTH') return T.errSessionExpired
+      if (code === 'ROUTE') return T.errLocalDown
       if (code === 'NOT_APPROVED' || code === 'NO_APPROVAL') return T.errDenied
       if (code === 'NO_CHANNEL') return T.errNoChannel
       if (code === 'CHANNEL_EXISTS') return T.errExists
       if (code === 'STORE_REJECTED') return T.errStoreRejected
       return T.errUnknown
+    }
+
+    function refreshDetail(error, T) {
+      const code = error?.code || ''
+      if (code === 'MISSING') return T.refreshDetailMissing
+      if (code === 'AUTH') return T.refreshDetailAuth
+      if (code === 'ROUTE') return T.refreshDetailNetwork
+      return ''
     }
 
     function testReason(status, T) {
@@ -477,6 +533,7 @@ window.__ModuleLoader__.load({
       const actionRef = useRef(null)
       const [justSaved, setJustSaved] = useState(false)
       const ready = channel?.keySet === true
+      const unreadable = channel?.keyState === 'unreadable'
       const added = channel !== undefined
       const testable = channel?.testable === true
       const name = channel?.name ?? preset.name
@@ -585,7 +642,14 @@ window.__ModuleLoader__.load({
             h('span', { className: 'kr-name' }, name),
             added && channel.slot > 0 ? h('span', { className: 'kr-slot', title: T.slotHint }, `#${channel.slot}`) : null,
           ),
-          added ? h('span', { className: 'kr-state' }, h('span', { className: `kr-dot${ready ? ' ok' : ' wait'}` }), ready ? T.ready : T.needsKey) : null,
+          added
+            ? h(
+                'span',
+                { className: 'kr-state' },
+                h('span', { className: `kr-dot${ready ? ' ok' : ' wait'}` }),
+                ready ? T.ready : unreadable ? T.unreadable : T.needsKey,
+              )
+            : null,
         ),
         h('div', { className: 'kr-tag' }, pick(channel?.tagline ?? preset.tagline, locale)),
         channel?.purpose ? h('div', { className: 'kr-purpose' }, channel.purpose) : null,
@@ -598,6 +662,7 @@ window.__ModuleLoader__.load({
               'div',
               null,
               h('div', { className: 'kr-actions' }, h('button', { className: 'kr-btn primary', type: 'button', disabled: busy, onClick: () => setAddingAnother(true) }, T.add)),
+              unreadable ? h('div', { className: 'kr-help' }, T.unreadableHint) : null,
               cardError
                 ? h(
                     'div',
@@ -614,6 +679,7 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'kr-keyrow' },
+              unreadable ? h('div', { className: 'kr-help' }, T.unreadableHint) : null,
               cardError
                 ? h(
                     'div',
@@ -704,7 +770,7 @@ window.__ModuleLoader__.load({
               h('input', { className: 'kr-input', value: renameNote, placeholder: T.notePlaceholder, onChange: (e) => setRenameNote(e.target.value) }),
               h('div', { className: 'kr-help' }, T.modelLabel),
               h('input', { className: 'kr-input mono', value: renameModel, placeholder: T.modelPlaceholder, spellCheck: false, onChange: (e) => setRenameModel(e.target.value) }),
-              preset.id === channel.preset
+              channel.preset === '' || preset.template === true
                 ? h(
                     React.Fragment,
                     null,
@@ -1176,18 +1242,31 @@ window.__ModuleLoader__.load({
             setState(next)
             setError((current) => (current && current.scope === 'refresh' ? null : current))
           }
+          return true
         } catch (failure) {
           if (alive.current) setError({ scope: 'refresh', failure })
+          return false
         }
       }, [])
 
       useEffect(() => {
-        void refresh()
-        const timer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return
-          void refresh()
-        }, 3000)
-        return () => clearInterval(timer)
+        let disposed = false
+        let timer
+        const schedule = (delay) => {
+          timer = setTimeout(() => {
+            if (disposed) return
+            if (typeof document !== 'undefined' && document.hidden) {
+              schedule(delay)
+              return
+            }
+            void refresh()
+          }, delay)
+        }
+        void refresh().then((ok) => schedule(ok ? 3000 : 8000))
+        return () => {
+          disposed = true
+          clearTimeout(timer)
+        }
       }, [refresh])
 
       const run = useCallback(async (payload, scope = 'page', id) => {
@@ -1306,7 +1385,12 @@ window.__ModuleLoader__.load({
             ),
           ),
           refreshError
-            ? h('div', { className: 'kr-note bad', role: 'alert' }, h('span', { className: 'grow' }, T.refreshFailed))
+            ? h(
+                'div',
+                { className: 'kr-note bad', role: 'alert' },
+                h('span', { className: 'grow' }, `${T.refreshFailed} ${refreshDetail(refreshError.failure, T) || explain(refreshError.failure, T)}`),
+                h('button', { className: 'kr-btn', type: 'button', onClick: () => void refresh() }, T.retry),
+              )
             : null,
           notice
             ? h(

@@ -200,7 +200,13 @@ const server = http.createServer(async (req, res) => {
     )
     return
   }
-  if ((pathname === '/api/keytoagent/op' || pathname === '/api/keyrelay/op') && req.method === 'POST') {
+  const opPath =
+    process.env.HARNESS_NO_OP === '1'
+      ? false
+      : process.env.HARNESS_ONLY_LEGACY === '1'
+        ? pathname === '/api/keyrelay/op'
+        : pathname === '/api/keytoagent/op' || pathname === '/api/keyrelay/op'
+  if (opPath && req.method === 'POST') {
     try {
       const body = await readBody(req)
       const request = new Request(`${origin}${req.url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
