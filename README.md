@@ -115,6 +115,21 @@ POST /user/repos → 201
 
 **一个平台可以有多条通道**（不同账号、不同作用域、不同用途的 key 都行），彼此只靠编号/名字区分。
 
+### 预置：Gitee（码云）
+
+| 项 | 值 |
+|---|---|
+| base URL | `https://gitee.com/api/v5` |
+| 鉴权 | `access_token` **查询参数**（Host 自动附加，结果里已脱敏；调用方不能自带） |
+| 方法 | `GET`、`POST`（POST 逐次审批） |
+| 路径 | `/api/v5` 下的全部路径（origin 锁在 `gitee.com`） |
+| 令牌 | Gitee → 设置 → **私人令牌**，勾选 `projects`（读仓库、写仓库、建仓库都需要） |
+| 连接测试 | `GET /user` |
+| 建仓库 | `POST /user/repos`（body：`{"name":"demo","private":true}`） |
+| 推代码 | `git-push` 允许推到 `gitee.com`（同源 https） |
+
+示例：`用 /key-channel 2 号通道，帮我在 Gitee 上建一个叫 demo 的私有仓库`
+
 ### 用例：一条"大模型接口"通道
 
 页面首页第一张卡「大模型接口（OpenAI 兼容）」只问四件事：**服务地址、钥匙、默认模型、默认请求头（可选）**。方法、`/v1` 路径、`Authorization: Bearer` 都已预置。

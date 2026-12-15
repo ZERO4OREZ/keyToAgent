@@ -8,7 +8,7 @@
 
 ## 三步就能用
 
-1. **选平台**：打开左侧栏「KeyToAgent」，在常用平台里挑一个（GitHub、GitLab、Notion、Linear、OpenAI、DeepSeek、Slack、Stripe、Vercel、Figma、高德地图），点「添加」。地址、允许的方法、允许的路径、鉴权方式都已经替你填好；GitHub 通道既能读也能建仓库（建仓库这类写操作每次都会先问你）。
+1. **选平台**：打开左侧栏「KeyToAgent」，在常用平台里挑一个（GitHub、GitLab、Gitee（码云）、Notion、Linear、OpenAI、DeepSeek、Slack、Stripe、Vercel、Figma、高德地图），点「添加」。地址、允许的方法、允许的路径、鉴权方式都已经替你填好；GitHub 通道既能读也能建仓库（建仓库这类写操作每次都会先问你）。
 2. **粘一次钥匙**：卡片里出现一个输入框，把从该平台后台生成的 key 粘进去，点「保存」。输入框上方有「在这创建钥匙」的直接链接。
 3. **直接说人话**：卡片出现一句示例（例如「帮我在 GitHub 上建一个叫 demo 的私有仓库」），照这句对 Agent 说就行。
 

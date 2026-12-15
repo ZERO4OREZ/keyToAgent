@@ -152,6 +152,25 @@ const PRESETS = [
     example: { zh: '帮我列出 GitLab 上的项目', en: 'List my GitLab projects' },
   },
   {
+    id: 'gitee',
+    name: 'Gitee（码云）',
+    tagline: { zh: '看仓库、Issue，也能建仓库（会先问你）', en: 'Read repos and issues, and create one (asks first)' },
+    ability: 'list repositories, read issues, create repositories',
+    keyUrl: 'https://gitee.com/profile/personal_access_tokens',
+    keyHint: '32 位字母数字串（私人令牌）',
+    keyHow: {
+      zh: 'Gitee → 设置 → 私人令牌，勾选 projects（要读/写仓库必须勾；建仓库也需要它）。令牌会作为 access_token 参数自动带上。',
+      en: 'Gitee → Settings → Personal access tokens; tick projects (required to read or write repositories, including creating one). The token is sent as the access_token query parameter.',
+    },
+    note: 'Gitee 用 access_token 查询参数鉴权；建仓库需要令牌勾选 projects，否则会返回 403。',
+    baseUrl: 'https://gitee.com/api/v5',
+    methods: ['GET', 'POST'],
+    paths: ['/'],
+    auth: { mode: 'query', name: 'access_token' },
+    test: { method: 'GET', path: '/user' },
+    example: { zh: '帮我看看我 Gitee 上有哪些仓库', en: 'List my Gitee repositories' },
+  },
+  {
     id: 'notion',
     name: 'Notion',
     tagline: { zh: '读你的知识库页面', en: 'Read your workspace pages' },
@@ -299,6 +318,8 @@ const PRESETS = [
 ]
 
 const PRESET_BY_ID = new Map(PRESETS.map((preset) => [preset.id, preset]))
+/** Preset ids a tool call may scaffold; the template ones need a base URL from the page. */
+const SETUP_PRESET_IDS = PRESETS.filter((preset) => preset.template !== true).map((preset) => preset.id)
 
 function authFields(auth) {
   if (auth.mode === 'header') return { authHeader: auth.name, authPrefix: '', authQuery: '' }
@@ -310,7 +331,7 @@ function authFields(auth) {
 function presetSpec(id) {
   const preset = PRESET_BY_ID.get(id)
   if (preset === undefined) {
-    throw new RelayError('NO_PRESET', `"${String(id)}" is not a ready-made platform; available: ${PRESETS.map((entry) => entry.id).join(', ')}`)
+    throw new RelayError('NO_PRESET', `"${String(id)}" is not a ready-made platform; available: ${SETUP_PRESET_IDS.join(', ')} (the OpenAI-compatible template is created from the KeyToAgent page, it needs a base URL)`)
   }
   if (preset.template === true) {
     throw new RelayError('TEMPLATE_CHANNEL', 'this platform needs a base URL from the page; it cannot be set up by a tool call')
@@ -366,7 +387,7 @@ function promptText(ctx) {
   const lines = [
     'Key Relay (platform keys): the human may have stored third-party API keys on this machine.',
     '- Those keys never enter this conversation. The `keyrelay` tool makes the Host send the request and inject the credential itself; every result is redacted. Never ask the human for an API key and never paste one into the conversation.',
-    '- Ready-made platforms: github, gitlab, notion, linear, openai, deepseek, slack, stripe, vercel, figma, amap. If a task needs a platform that has no channel yet, call `keytoagent` with action "setup" and that id; the human then pastes the key once in the Platform keys page (平台钥匙).',
+    '- Ready-made platforms: github, gitlab, gitee, notion, linear, openai, deepseek, slack, stripe, vercel, figma, amap. If a task needs a platform that has no channel yet, call `keytoagent` with action "setup" and that id; the human then pastes the key once in the Platform keys page (平台钥匙).',
     ...channelSummaryLines(summaryCache.get(ctx) ?? []),
     '- One platform can hold several channels (their keys differ, the origin does not). Match the human\'s words to the number, quoted name or id; if two channels fit and the human did not name one, ask which channel — never guess, and never ask for a key.',
     '- With a channel configured, call action "channels" first to read its exact origin, methods and path prefixes before choosing a request.',
@@ -376,7 +397,7 @@ function promptText(ctx) {
 
 const SKILL_NAME = 'key-channel'
 const SKILL_DESCRIPTION =
-  'KeyToAgent channels: the API keys the human stored locally, addressed as channels. Load this before any request that would use a platform key (GitHub, GitLab, Notion, Linear, OpenAI, DeepSeek, Slack, Stripe, Vercel, Figma, Amap) — it lists each channel number, id, name, what the human says it is for, and its origin, methods and path prefixes, plus how to call the keytoagent tool.'
+  'KeyToAgent channels: the API keys the human stored locally, addressed as channels. Load this before any request that would use a platform key (GitHub, GitLab, Gitee, Notion, Linear, OpenAI, DeepSeek, Slack, Stripe, Vercel, Figma, Amap) — it lists each channel number, id, name, what the human says it is for, and its origin, methods and path prefixes, plus how to call the keytoagent tool.'
 const SKILL_WHEN_TO_USE =
   'The user asks for something on a platform (create a repo, read issues, search Notion, call a model, …), asks which platforms are configured, or a request needs an API key.'
 
