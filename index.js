@@ -164,7 +164,7 @@ const PRESETS = [
     },
     note: 'Gitee 用 access_token 查询参数鉴权；建仓库需要令牌勾选 projects，否则会返回 403。',
     baseUrl: 'https://gitee.com/api/v5',
-    methods: ['GET', 'POST'],
+    methods: ['GET', 'POST', 'PUT'],
     paths: ['/'],
     auth: { mode: 'query', name: 'access_token' },
     test: { method: 'GET', path: '/user' },

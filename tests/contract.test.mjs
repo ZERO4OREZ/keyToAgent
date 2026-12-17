@@ -378,7 +378,7 @@ async function main() {
     assert.equal(gitee.origin, 'https://gitee.com')
     assert.equal(gitee.authQuery, 'access_token')
     assert.equal(gitee.authHeader, '')
-    assert.deepEqual(gitee.methods, ['GET', 'POST'])
+    assert.deepEqual(gitee.methods, ['GET', 'POST', 'PUT'])
     assert.equal(gitee.askWrites, true)
     assert.ok(R.buildRequestUrl(gitee, '/user'))
     const amap = R.presetSpec('amap')

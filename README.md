@@ -121,7 +121,7 @@ POST /user/repos → 201
 |---|---|
 | base URL | `https://gitee.com/api/v5` |
 | 鉴权 | `access_token` **查询参数**（Host 自动附加，结果里已脱敏；调用方不能自带） |
-| 方法 | `GET`、`POST`（POST 逐次审批） |
+| 方法 | `GET`、`POST`、`PUT`（写方法逐次审批） |
 | 路径 | `/api/v5` 下的全部路径（origin 锁在 `gitee.com`） |
 | 令牌 | Gitee → 设置 → **私人令牌**，勾选 `projects`（读仓库、写仓库、建仓库都需要） |
 | 连接测试 | `GET /user` |
